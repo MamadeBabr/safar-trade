@@ -26,10 +26,14 @@ type Config struct {
 	CORSOrigin           string        // Allowed CORS origins (e.g. "*" or specific domain)
 	ServerTimeout        time.Duration // HTTP read/write timeout
 	ShutdownPeriod       time.Duration // Graceful shutdown deadline
-	EnableScheduler      bool          // Background ingestion worker toggle
-	IngestionInterval    time.Duration // Periodic ingestion interval (e.g. "1h")
-	ForexFactoryJSONPath string        // Path to output forexfactory.json (empty to disable)
-	RedisURL             string        // Redis connection URL (e.g. redis://localhost:6379/0)
+	EnableScheduler           bool          // Background ingestion worker toggle
+	IngestionInterval         time.Duration // Periodic ingestion interval (e.g. "1h")
+	ForexFactoryJSONPath      string        // Path to output forexfactory.json (empty to disable)
+	EnableTrendingIngestion   bool          // Background Binance trending gainers-losers ingestion toggle
+	TrendingIngestionInterval time.Duration // Periodic Binance trending ingestion interval (default 15m)
+	TrendingAPIURL            string        // Binance CMC trending gainers-losers endpoint URL
+	TrendingJSONPath          string        // Path to output trending_gainers_losers.json (empty to disable)
+	RedisURL                  string        // Redis connection URL (e.g. redis://localhost:6379/0)
 	EnableBinance        bool          // Toggle Binance WebSocket collector
 	BinanceSpotWSURL     string        // Spot WebSocket URL
 	BinanceFuturesWSURL  string        // Futures WebSocket URL
@@ -55,10 +59,14 @@ func Load() (*Config, error) {
 		CORSOrigin:           getEnv("CORS_ORIGIN", "*"),
 		ServerTimeout:        getEnvAsDuration("SERVER_TIMEOUT", 15*time.Second),
 		ShutdownPeriod:       getEnvAsDuration("SHUTDOWN_PERIOD", 10*time.Second),
-		EnableScheduler:      getEnvAsBool("ENABLE_INGESTION_SCHEDULER", true),
-		IngestionInterval:    getEnvAsDuration("INGESTION_INTERVAL", 1*time.Hour),
-		ForexFactoryJSONPath: getEnv("FOREX_FACTORY_JSON_PATH", "forexfactory.json"),
-		RedisURL:             getEnv("REDIS_URL", "redis://localhost:6379/0"),
+		EnableScheduler:           getEnvAsBool("ENABLE_INGESTION_SCHEDULER", true),
+		IngestionInterval:         getEnvAsDuration("INGESTION_INTERVAL", 1*time.Hour),
+		ForexFactoryJSONPath:      getEnv("FOREX_FACTORY_JSON_PATH", "forexfactory.json"),
+		EnableTrendingIngestion:   getEnvAsBool("ENABLE_TRENDING_INGESTION", true),
+		TrendingIngestionInterval: getEnvAsDuration("TRENDING_INGESTION_INTERVAL", 15*time.Minute),
+		TrendingAPIURL:            getEnv("TRENDING_API_URL", "https://www.binance.com/bapi/composite/v1/public/promo/cmc/cryptocurrency/trending/gainers-losers?time_period=24h&limit=50&sort_dir=asc"),
+		TrendingJSONPath:          getEnv("TRENDING_JSON_PATH", "trending_gainers_losers.json"),
+		RedisURL:                  getEnv("REDIS_URL", "redis://localhost:6379/0"),
 		EnableBinance:        getEnvAsBool("ENABLE_BINANCE_COLLECTOR", true),
 		BinanceSpotWSURL:     getEnv("BINANCE_SPOT_WS_URL", "wss://stream.binance.com:9443/stream"),
 		BinanceFuturesWSURL:  getEnv("BINANCE_FUTURES_WS_URL", "wss://fstream.binance.com/stream"),

@@ -12,22 +12,26 @@ import (
 	"github.com/hossen/safar-trade/internal/model"
 	tfCandle "github.com/hossen/safar-trade/internal/processing/candle"
 	"github.com/hossen/safar-trade/internal/repository"
+	redisStore "github.com/hossen/safar-trade/internal/storage/redis"
 )
 
 // DataHandler handles serving market data that is restricted to users with an active subscription.
 type DataHandler struct {
-	candleRepo tfCandle.Repository
-	eventRepo  repository.EconomicEventRepository
+	candleRepo    tfCandle.Repository
+	eventRepo     repository.EconomicEventRepository
+	trendingStore redisStore.TrendingStore
 }
 
 // NewDataHandler constructs a DataHandler.
 func NewDataHandler(
 	candleRepo tfCandle.Repository,
 	eventRepo repository.EconomicEventRepository,
+	trendingStore redisStore.TrendingStore,
 ) *DataHandler {
 	return &DataHandler{
-		candleRepo: candleRepo,
-		eventRepo:  eventRepo,
+		candleRepo:    candleRepo,
+		eventRepo:     eventRepo,
+		trendingStore: trendingStore,
 	}
 }
 
@@ -190,6 +194,53 @@ func (h *DataHandler) RegisterRoutes(api huma.API, subRequiredMW huma.Middleware
 			}{
 				Count:  len(events),
 				Events: events,
+			},
+		}, nil
+	})
+
+	// 2b. Trending Gainers-Losers Tokens (Protected by active subscription)
+	huma.Register(api, huma.Operation{
+		OperationID: "get-trending-tokens",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/data/trending-tokens",
+		Summary:     "Get trending gainers-losers tokens (Subscription required)",
+		Description: "Returns trending cryptocurrency gainers and losers ingested from Binance CMC. Restricted to active subscribers.",
+		Tags:        []string{"Protected Market Data"},
+		Middlewares: subRequiredMW,
+		Security: []map[string][]string{
+			{"bearerAuth": {}},
+		},
+	}, func(ctx context.Context, input *struct {
+		Limit  int32 `query:"limit" default:"50" minimum:"1" maximum:"200" doc:"Page size limit"`
+		Offset int32 `query:"offset" default:"0" minimum:"0" doc:"Page offset"`
+	}) (*struct {
+		Body struct {
+			Count  int                   `json:"count"`
+			Tokens []model.TrendingToken `json:"tokens"`
+		}
+	}, error) {
+		limit := input.Limit
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+
+		tokens, err := h.trendingStore.List(ctx, limit, input.Offset)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("failed to retrieve trending tokens: " + err.Error())
+		}
+
+		return &struct {
+			Body struct {
+				Count  int                   `json:"count"`
+				Tokens []model.TrendingToken `json:"tokens"`
+			}
+		}{
+			Body: struct {
+				Count  int                   `json:"count"`
+				Tokens []model.TrendingToken `json:"tokens"`
+			}{
+				Count:  len(tokens),
+				Tokens: tokens,
 			},
 		}, nil
 	})

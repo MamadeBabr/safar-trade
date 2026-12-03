@@ -28,6 +28,7 @@ import (
 	"github.com/hossen/safar-trade/internal/handler"
 	"github.com/hossen/safar-trade/internal/ingestion/binance"
 	"github.com/hossen/safar-trade/internal/ingestion/forexfactory"
+	"github.com/hossen/safar-trade/internal/ingestion/trending"
 	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/model"
 	tfCandle "github.com/hossen/safar-trade/internal/processing/candle"
@@ -153,6 +154,16 @@ func main() {
 	ffIngester := forexfactory.NewIngester(ffClient, economicEventRepo, logger, cfg.ForexFactoryJSONPath)
 	ingestionHandler := handler.NewIngestionHandler(ffIngester, economicEventRepo, cfg.ForexFactoryJSONPath)
 
+	// Binance CMC Trending Gainers-Losers Ingestion domain (Redis-backed)
+	trendingStore := redisStore.NewTrendingStore(redisClient, 0)
+	trendingClient, err := trending.NewClient(cfg.TrendingAPIURL, logger)
+	if err != nil {
+		logger.Error("failed to initialize Binance trending TLS client", slog.Any("error", err))
+		os.Exit(1)
+	}
+	trendingIngester := trending.NewIngester(trendingClient, trendingStore, logger, cfg.TrendingJSONPath)
+	trendingHandler := handler.NewTrendingHandler(trendingIngester, trendingStore, cfg.TrendingJSONPath)
+
 	// Auth, Subscription & Protected Market Data domains
 	tfRepo := tfCandle.NewRepository(dbPool, redisClient)
 	subStore := redisStore.NewSubscriptionStore(redisClient)
@@ -166,7 +177,7 @@ func main() {
 
 	authHandler := handler.NewAuthHandler(authService, subService, userRepo)
 	subHandler := handler.NewSubscriptionHandler(subService)
-	dataHandler := handler.NewDataHandler(tfRepo, economicEventRepo)
+	dataHandler := handler.NewDataHandler(tfRepo, economicEventRepo, trendingStore)
 
 	// WebSocket Real-time Hub & Streaming Handler
 	wsHub := ws.NewHub(logger)
@@ -177,6 +188,7 @@ func main() {
 	mux := http.NewServeMux()
 	noteHandler.RegisterRoutes(mux)
 	ingestionHandler.RegisterRoutes(mux)
+	trendingHandler.RegisterRoutes(mux)
 	wsHandler.RegisterRoutes(mux)
 
 	// Configure Huma v2 with automatic interactive OpenAPI documentation at /docs
@@ -221,7 +233,38 @@ func main() {
 	// 8. Start Background Scheduler if enabled
 	var sched *scheduler.Scheduler
 	if cfg.EnableScheduler {
-		sched = scheduler.NewScheduler(ffIngester, logger, cfg.IngestionInterval)
+		var jobs []scheduler.Job
+		jobs = append(jobs, scheduler.Job{
+			Name:     "forex-factory",
+			Interval: cfg.IngestionInterval,
+			Run: func(ctx context.Context) (scheduler.JobResult, error) {
+				res, err := ffIngester.Ingest(ctx)
+				if err != nil {
+					return scheduler.JobResult{}, err
+				}
+				return scheduler.JobResult{
+					ItemsSaved: res.Upserted,
+					DurationMs: res.DurationMs,
+				}, nil
+			},
+		})
+		if cfg.EnableTrendingIngestion {
+			jobs = append(jobs, scheduler.Job{
+				Name:     "binance-trending-gainers-losers",
+				Interval: cfg.TrendingIngestionInterval,
+				Run: func(ctx context.Context) (scheduler.JobResult, error) {
+					res, err := trendingIngester.Ingest(ctx)
+					if err != nil {
+						return scheduler.JobResult{}, err
+					}
+					return scheduler.JobResult{
+						ItemsSaved: res.Saved,
+						DurationMs: res.DurationMs,
+					}, nil
+				},
+			})
+		}
+		sched = scheduler.NewScheduler(logger, jobs...)
 		sched.Start(ctx)
 	}
 
