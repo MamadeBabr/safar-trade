@@ -28,6 +28,9 @@ const state = {
   chart: null,
   candleSeries: null,
   chartCandles: [],        // Current array of OHLC bars
+  isChartLoading: false,
+  chartLoadId: 0,
+  pendingLiveCandle: null,
 
   // WebSocket & Polling
   ws: null,
@@ -284,16 +287,21 @@ function switchTab(tabId) {
     updateAlertsBadge();
   }
 
-  // Trigger tab-specific loaders
+  // Trigger tab-specific loaders & sync WebSocket subscriptions
   if (tabId === 'market') {
+    syncSubscriptionsForActiveTab();
     fetchLiveTickers();
   } else if (tabId === 'chart') {
     initChartIfNeeded();
     loadCandleHistory();
   } else if (tabId === 'subscriptions') {
+    syncSubscriptionsForActiveTab();
     loadSubscriptionsTab();
   } else if (tabId === 'events') {
+    syncSubscriptionsForActiveTab();
     loadEconomicEvents();
+  } else {
+    syncSubscriptionsForActiveTab();
   }
 }
 
@@ -306,6 +314,7 @@ async function loadSupportedSymbols() {
     if (res && res.symbols && res.symbols.length > 0) {
       state.symbols = res.symbols;
       populateSymbolSelectors();
+      syncSubscriptionsForActiveTab();
     }
   } catch (err) {
     console.warn('Failed to load supported symbols, using defaults:', err.message);
@@ -537,9 +546,20 @@ async function loadCandleHistory() {
   const symbol = state.selectedSymbol;
   const tf = state.selectedTimeframe;
   const countback = state.selectedCountback;
+  const loadId = ++state.chartLoadId;
+
+  state.isChartLoading = true;
+  state.pendingLiveCandle = null;
+
+  // Sync WS subscriptions immediately in parallel with historical candle fetch:
+  // unsubscribes from non-chart streams and subscribes to alerts + current symbol/timeframe.
+  syncSubscriptionsForActiveTab();
 
   try {
     const res = await apiCall(`/api/v1/data/candles?symbol=${symbol}&timeframe=${tf}&countback=${countback}`);
+    if (loadId !== state.chartLoadId) return;
+
+    state.isChartLoading = false;
     if (loader) loader.style.display = 'none';
 
     const candles = res.candles || [];
@@ -572,21 +592,39 @@ async function loadCandleHistory() {
       }
     }
 
-    if (state.candleSeries && uniqueSeriesData.length > 0) {
+    if (state.candleSeries) {
       state.candleSeries.setData(uniqueSeriesData);
-      state.chart.timeScale().fitContent();
+      if (uniqueSeriesData.length > 0) {
+        state.chart.timeScale().fitContent();
 
-      // Update current price display in toolbar
-      const latestBar = uniqueSeriesData[uniqueSeriesData.length - 1];
-      updatePriceDisplay(latestBar.close, latestBar.time * 1000);
+        // Update current price display in toolbar
+        const latestBar = uniqueSeriesData[uniqueSeriesData.length - 1];
+        updatePriceDisplay(latestBar.close, latestBar.time * 1000);
+      }
+
+      // Apply any live WS candle that arrived while history was loading
+      if (
+        state.pendingLiveCandle &&
+        state.pendingLiveCandle.symbol === symbol &&
+        state.pendingLiveCandle.timeframe === tf
+      ) {
+        const lastTime = uniqueSeriesData.length > 0
+          ? uniqueSeriesData[uniqueSeriesData.length - 1].time
+          : 0;
+        if (state.pendingLiveCandle.bar.time >= lastTime) {
+          state.candleSeries.update(state.pendingLiveCandle.bar);
+          updatePriceDisplay(state.pendingLiveCandle.bar.close, state.pendingLiveCandle.timeMs);
+        }
+      }
+      state.pendingLiveCandle = null;
     }
 
     renderCandlesTable(candles);
 
-    // Ensure we are subscribed to live WebSocket updates for this symbol & tf
-    subscribeToSymbolTopic(symbol, tf);
-
   } catch (err) {
+    if (loadId !== state.chartLoadId) return;
+    state.isChartLoading = false;
+    state.pendingLiveCandle = null;
     if (loader) loader.style.display = 'none';
     console.error('Failed to load candle history:', err);
 
@@ -656,6 +694,7 @@ function updatePriceDisplay(price, timestamp) {
 
 function onSymbolChange(newSymbol) {
   state.selectedSymbol = newSymbol;
+  if (state.candleSeries) state.candleSeries.setData([]);
   loadCandleHistory();
 }
 
@@ -665,6 +704,7 @@ function setTimeframe(tf) {
     if (b.dataset.tf === tf) b.classList.add('active');
     else b.classList.remove('active');
   });
+  if (state.candleSeries) state.candleSeries.setData([]);
   loadCandleHistory();
 }
 
@@ -999,15 +1039,8 @@ function initWebSocket() {
     state.ws.onopen = () => {
       setWSStatus('connected', 'Live Connected');
       console.log('WebSocket connected successfully');
-
-      // Subscribe to default topics: top symbols and alerts
-      const topics = [
-        'alerts',
-        `candles:${state.selectedSymbol}:${state.selectedTimeframe}`,
-        ...state.symbols.slice(0, 10).map(s => `candles:${s}:1m`)
-      ];
-
-      sendWSCommand('subscribe', topics);
+      state.wsSubscribedTopics.clear();
+      syncSubscriptionsForActiveTab();
     };
 
     state.ws.onmessage = (event) => {
@@ -1033,6 +1066,7 @@ function initWebSocket() {
     state.ws.onclose = (event) => {
       setWSStatus('disconnected', 'Disconnected');
       state.ws = null;
+      state.wsSubscribedTopics.clear();
 
       // Auto-reconnect after 3 seconds if user still has active subscription
       if (state.token && hasActiveSubscription()) {
@@ -1055,19 +1089,56 @@ function closeWebSocket() {
     state.ws.close();
     state.ws = null;
   }
+  state.wsSubscribedTopics.clear();
   setWSStatus('disconnected', 'Disconnected');
 }
 
 function sendWSCommand(action, topics) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-  const payload = { action, topics };
+  const cleanTopics = Array.from(new Set((topics || []).filter(t => typeof t === 'string' && t.length > 0)));
+  if (cleanTopics.length === 0) return;
+
+  const payload = { action, topics: cleanTopics };
   state.ws.send(JSON.stringify(payload));
+
+  if (action === 'subscribe') {
+    cleanTopics.forEach(t => state.wsSubscribedTopics.add(t));
+  } else if (action === 'unsubscribe') {
+    cleanTopics.forEach(t => state.wsSubscribedTopics.delete(t));
+  }
 }
 
-function subscribeToSymbolTopic(symbol, tf) {
+function getDesiredTopicsForActiveTab() {
+  if (state.activeTab === 'chart') {
+    return [
+      'alerts',
+      `candles:${state.selectedSymbol}:${state.selectedTimeframe}`
+    ];
+  }
+
+  return [
+    'alerts',
+    ...state.symbols.slice(0, 10).map(s => `candles:${s}:1m`)
+  ];
+}
+
+function syncWSSubscriptions(desiredTopics) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-  const topic = `candles:${symbol}:${tf}`;
-  sendWSCommand('subscribe', [topic]);
+
+  const desiredSet = new Set((desiredTopics || []).filter(t => typeof t === 'string' && t.length > 0));
+  const toUnsubscribe = Array.from(state.wsSubscribedTopics).filter(t => !desiredSet.has(t));
+  const toSubscribe = Array.from(desiredSet).filter(t => !state.wsSubscribedTopics.has(t));
+
+  if (toUnsubscribe.length > 0) {
+    sendWSCommand('unsubscribe', toUnsubscribe);
+  }
+  if (toSubscribe.length > 0) {
+    sendWSCommand('subscribe', toSubscribe);
+  }
+}
+
+function syncSubscriptionsForActiveTab() {
+  syncWSSubscriptions(getDesiredTopicsForActiveTab());
 }
 
 function handleWSMessage(msg) {
@@ -1091,7 +1162,7 @@ function handleWSMessage(msg) {
 
     // If candle belongs to the currently active chart symbol & timeframe, update chart bar in real-time!
     if (sym === state.selectedSymbol && state.candleSeries) {
-      // Direct match on timeframe OR if currently on 1m and receiving 1m ticks
+      // Direct match on timeframe
       if (tf === state.selectedTimeframe) {
         const timeMs = candle.t || candle.open_time || candle.openTime;
         const bar = {
@@ -1102,8 +1173,12 @@ function handleWSMessage(msg) {
           close: parseFloat(candle.c || candle.close),
         };
 
-        state.candleSeries.update(bar);
-        updatePriceDisplay(bar.close, timeMs);
+        if (state.isChartLoading) {
+          state.pendingLiveCandle = { bar, timeMs, symbol: sym, timeframe: tf };
+        } else {
+          state.candleSeries.update(bar);
+          updatePriceDisplay(bar.close, timeMs);
+        }
       }
     }
   } else if (msg.type === 'alert') {
