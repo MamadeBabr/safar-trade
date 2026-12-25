@@ -157,6 +157,7 @@
               </select>
             </div>
 
+            <button type="button" class="btn btn-sm btn-outline" onclick="openPriceAlertModal()">🔔 Alert</button>
             <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span id="indicators-count-badge" class="badge badge-neutral" style="display:none; margin-left:4px;">0</span></button>
             <button type="button" class="btn btn-sm btn-outline ai-copilot-btn" onclick="openAICopilotModal()">✨ AI Copilot</button>
             <button class="btn btn-sm btn-primary" onclick="loadCandleHistory()">Fetch Candles</button>
@@ -479,6 +480,51 @@
 
             <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-block">Sign In</button>
           </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Price Alerts Modal -->
+    <div id="price-alert-modal" class="modal-backdrop" style="display:none;" onclick="if (event.target === this) closePriceAlertModal()">
+      <div class="modal-box price-alert-modal-box">
+        <div class="modal-header">
+          <div>
+            <h2 class="indicators-modal-title">🔔 Price Alerts</h2>
+            <p class="indicators-modal-subtitle">Get notified in Live Alerts (and webhook) when price crosses your target.</p>
+          </div>
+          <button class="modal-close-btn" onclick="closePriceAlertModal()">✕</button>
+        </div>
+        <div class="modal-body">
+          <form id="price-alert-form" class="price-alert-form" onsubmit="handleCreatePriceAlert(event)">
+            <div class="price-alert-grid">
+              <div class="form-group">
+                <label for="pa-symbol">Symbol</label>
+                <input type="text" id="pa-symbol" class="form-control font-mono" list="watchlist-symbol-options" required>
+              </div>
+              <div class="form-group">
+                <label for="pa-condition">Condition</label>
+                <select id="pa-condition" class="form-control">
+                  <option value="cross">Crosses</option>
+                  <option value="above">Crosses Above</option>
+                  <option value="below">Crosses Below</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="pa-target">Target Price</label>
+                <input type="number" step="any" min="0" id="pa-target" class="form-control font-mono" placeholder="e.g. 50000" required>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="pa-note">Note (Optional)</label>
+              <input type="text" id="pa-note" class="form-control" maxlength="255" placeholder="e.g. Key support level">
+            </div>
+            <button type="submit" id="pa-submit-btn" class="btn btn-primary btn-block">Create Alert</button>
+          </form>
+
+          <div class="indicators-section-label" style="margin-top:1.1rem;">Your Price Alerts</div>
+          <div id="price-alerts-list" class="price-alerts-list">
+            <div class="empty-state">No price alerts yet.</div>
+          </div>
         </div>
       </div>
     </div>

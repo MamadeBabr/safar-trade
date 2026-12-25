@@ -2909,6 +2909,118 @@ function setWSStatus(status, text) {
 }
 
 // =============================================================================
+// 11a. PRICE ALERTS MODAL
+// =============================================================================
+async function openPriceAlertModal() {
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to create price alerts.', 'info');
+    return;
+  }
+  const modal = document.getElementById('price-alert-modal');
+  if (modal) modal.style.display = 'flex';
+
+  const symInput = document.getElementById('pa-symbol');
+  const targetInput = document.getElementById('pa-target');
+  if (symInput) symInput.value = state.selectedSymbol || 'BTCUSDT';
+
+  const ticker = state.tickers[state.selectedSymbol];
+  const liveClose = ticker ? parseFloat(ticker.c || ticker.close || 0) : 0;
+  if (targetInput && !targetInput.value && liveClose > 0) {
+    targetInput.value = String(liveClose);
+  }
+
+  await loadPriceAlerts();
+}
+
+function closePriceAlertModal() {
+  const modal = document.getElementById('price-alert-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function loadPriceAlerts() {
+  const listEl = document.getElementById('price-alerts-list');
+  if (!listEl || !state.token) return;
+
+  try {
+    const res = await apiCall('/api/v1/price-alerts');
+    const alerts = Array.isArray(res?.alerts) ? res.alerts : [];
+    if (alerts.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">No price alerts yet.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = alerts.map(a => {
+      const condLabel = a.condition === 'above' ? 'Crosses Above' : (a.condition === 'below' ? 'Crosses Below' : 'Crosses');
+      const statusBadge = a.is_active
+        ? `<span class="badge badge-success">ACTIVE</span>`
+        : `<span class="badge badge-warning">TRIGGERED</span>`;
+      const noteText = a.note ? ` · ${escapeHtml(a.note)}` : '';
+      return `
+        <div class="pa-item ${a.is_active ? '' : 'triggered'}">
+          <div class="pa-item-main">
+            <div class="pa-item-title">${escapeHtml(a.symbol)} ${condLabel} $${escapeHtml(a.target_price)}</div>
+            <div class="pa-item-sub">${statusBadge}${noteText}</div>
+          </div>
+          <button type="button" class="btn btn-xs btn-danger-outline" onclick="deletePriceAlert(${a.id})">Delete</button>
+        </div>
+      `;
+    }).join('');
+  } catch (err) {
+    listEl.innerHTML = `<div class="empty-state text-red">Failed to load price alerts: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function handleCreatePriceAlert(event) {
+  event.preventDefault();
+  const symInput = document.getElementById('pa-symbol');
+  const condInput = document.getElementById('pa-condition');
+  const targetInput = document.getElementById('pa-target');
+  const noteInput = document.getElementById('pa-note');
+  const submitBtn = document.getElementById('pa-submit-btn');
+
+  const symbol = symInput ? symInput.value.trim().toUpperCase() : '';
+  const condition = condInput ? condInput.value : 'cross';
+  const targetPrice = targetInput ? parseFloat(targetInput.value) : 0;
+  const note = noteInput ? noteInput.value.trim() : '';
+
+  if (!symbol || !(targetPrice > 0)) {
+    showToast('Enter a valid symbol and positive target price.', 'warning');
+    return;
+  }
+
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    await apiCall('/api/v1/price-alerts', {
+      method: 'POST',
+      body: JSON.stringify({
+        symbol,
+        condition,
+        target_price: targetPrice,
+        note,
+      }),
+    });
+    if (noteInput) noteInput.value = '';
+    showToast(`Price alert set for ${symbol} @ $${targetPrice}`, 'success');
+    await loadPriceAlerts();
+  } catch (err) {
+    showToast(err.message || 'Failed to create price alert', 'error');
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+async function deletePriceAlert(id) {
+  try {
+    await apiCall(`/api/v1/price-alerts/${id}`, { method: 'DELETE' });
+    showToast('Price alert deleted.', 'info');
+    await loadPriceAlerts();
+  } catch (err) {
+    showToast(err.message || 'Failed to delete alert', 'error');
+  }
+}
+
+// =============================================================================
 // 11. AI COPILOT MODAL
 // =============================================================================
 function openAICopilotModal() {

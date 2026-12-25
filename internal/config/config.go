@@ -44,7 +44,8 @@ type Config struct {
 	JWTRefreshTTL        time.Duration // Session/refresh token lifetime (default 7d)
 	SubscriptionCacheTTL time.Duration // Redis subscription status cache TTL
 	GeminiAPIKey         string        // Gemini API key for AI chart assistant
-	GeminiModel          string        // Gemini model name (default gemini-2.5-flash)
+	GeminiModel          string        // Gemini model name (default gemini-4-hydrogen)
+	AlertWebhookURL      string        // Optional webhook URL invoked when a price alert triggers
 }
 
 // Load reads configuration from environment variables, falling back to sensible defaults.
@@ -80,6 +81,7 @@ func Load() (*Config, error) {
 		SubscriptionCacheTTL: getEnvAsDuration("SUBSCRIPTION_CACHE_TTL", 15*time.Minute),
 		GeminiAPIKey:         getEnv("GEMINI_API_KEY", ""),
 		GeminiModel:          getEnv("GEMINI_MODEL", "gemini-4-hydrogen"),
+		AlertWebhookURL:      getEnv("ALERT_WEBHOOK_URL", ""),
 	}
 
 	if err := cfg.validate(); err != nil {

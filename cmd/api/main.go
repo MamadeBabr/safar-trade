@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -183,6 +184,12 @@ func main() {
 	chartStateHandler := handler.NewChartStateHandler(chartStateRepo)
 	watchlistRepo := repository.NewWatchlistRepository(dbPool)
 	watchlistHandler := handler.NewWatchlistHandler(watchlistRepo)
+	priceAlertRepo := repository.NewPriceAlertRepository(dbPool)
+	priceAlertService := service.NewPriceAlertService(priceAlertRepo, logger, cfg.AlertWebhookURL)
+	if err := priceAlertService.LoadActive(ctx); err != nil {
+		logger.Warn("failed to load active price alerts on startup", slog.Any("error", err))
+	}
+	priceAlertHandler := handler.NewPriceAlertHandler(priceAlertService)
 	indicatorHandler := handler.NewIndicatorHandler(tfRepo)
 
 	// WebSocket Real-time Hub & Streaming Handler
@@ -194,6 +201,29 @@ func main() {
 
 	// Wire real-time alert, chart state persistence & subscription hooks
 	ffIngester.SetAlertNotifier(wsHub.BroadcastAlert)
+	priceAlertService.SetNotifier(func(alert *model.PriceAlert, currentPrice float64) {
+		title := fmt.Sprintf("[%s] Price Alert Triggered", alert.Symbol)
+		msg := fmt.Sprintf("%s crossed %g (current: %g)", alert.Symbol, alert.TargetPrice, currentPrice)
+		if alert.Note != "" {
+			msg += " — " + alert.Note
+		}
+		payload := ws.AlertPayload{
+			ID:        fmt.Sprintf("price-%d", alert.ID),
+			Level:     "warning",
+			Title:     title,
+			Message:   msg,
+			Category:  "price_alert",
+			Timestamp: time.Now().UnixMilli(),
+			Metadata: map[string]any{
+				"alert_id":        alert.ID,
+				"symbol":          alert.Symbol,
+				"condition":       alert.Condition,
+				"target_price":    alert.TargetPrice,
+				"triggered_price": currentPrice,
+			},
+		}
+		wsHub.SendToUser(alert.UserID, ws.NewServerEvent("alert", "alerts", payload, ""))
+	})
 	wsHub.SetChartStateHandlers(
 		func(ctx context.Context, userID int64, symbol string) (any, error) {
 			st, err := chartStateRepo.Get(ctx, userID, symbol)
@@ -297,6 +327,7 @@ func main() {
 	dataHandler.RegisterRoutes(api, humaSubMW)
 	chartStateHandler.RegisterRoutes(api, humaAuthMW)
 	watchlistHandler.RegisterRoutes(api, humaAuthMW)
+	priceAlertHandler.RegisterRoutes(api, humaAuthMW)
 	indicatorHandler.RegisterRoutes(api, humaSubMW)
 	aiHandler.RegisterRoutes(api, humaAuthMW)
 
@@ -396,8 +427,11 @@ func main() {
 		tfProcessor = tfCandle.NewProcessor(tfRepo, redisClient, logger, cfg.BinanceFlushInterval)
 		tfProcessor.Start(ctx)
 
-		// Register listener: each candle update updates in-memory timeframe bars & Redis, and broadcasts live tick
+		// Register listener: each candle update updates in-memory timeframe bars & Redis, evaluates price alerts, and broadcasts live tick
 		binanceCollector.RegisterCandleListener(func(candle *model.Candle) {
+			if closeVal, err := strconv.ParseFloat(candle.Close, 64); err == nil && closeVal > 0 {
+				priceAlertService.CheckPrice(candle.Symbol, closeVal)
+			}
 			tfProcessor.Process(candle)
 			wsHub.BroadcastCandle(candle.Symbol, "1m", ws.CandlePayload{
 				Symbol:    candle.Symbol,
