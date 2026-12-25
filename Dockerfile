@@ -37,8 +37,9 @@ RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
 WORKDIR /home/appuser
 
-# Copy static binary from builder stage
+# Copy static binary and frontend assets from builder stage
 COPY --from=builder /bin/api /bin/api
+COPY --from=builder --chown=appuser:appgroup /app/public ./public
 
 # Switch to non-root user
 USER appuser
