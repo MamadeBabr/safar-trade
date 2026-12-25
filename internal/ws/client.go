@@ -252,6 +252,40 @@ func (c *Client) ReadPump() {
 				c.SendEvent(NewServerEvent("chart_state_saved", "chart_state:"+sym, saved, "chart state saved"))
 			}(symbol, tf, drawings, layout)
 
+		case "ai_chat":
+			aiHandler := c.hub.getAIChatHandler()
+			if aiHandler == nil {
+				c.SendEvent(NewServerEvent("ai_error", "ai_chat", nil, "AI chat is not configured on the server"))
+				continue
+			}
+			msgText := strings.TrimSpace(cmd.Message)
+			if msgText == "" {
+				c.SendEvent(NewServerEvent("ai_error", "ai_chat", nil, "message is required"))
+				continue
+			}
+			sym := strings.ToUpper(strings.TrimSpace(cmd.Symbol))
+			if sym == "" {
+				sym = "BTCUSDT"
+			}
+			tf := strings.TrimSpace(cmd.Timeframe)
+			if tf == "" {
+				tf = "15m"
+			}
+			c.SendEvent(NewServerEvent("ai_status", "ai_chat", map[string]any{"status": "thinking"}, "Analyzing chart..."))
+			go func(prompt, symbol, timeframe string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				res, err := aiHandler(ctx, c.userID, prompt, symbol, timeframe)
+				if err != nil {
+					if c.logger != nil {
+						c.logger.Warn("ws ai_chat failed", slog.Int64("user_id", c.userID), slog.Any("error", err))
+					}
+					c.SendEvent(NewServerEvent("ai_error", "ai_chat", nil, err.Error()))
+					return
+				}
+				c.SendEvent(NewServerEvent("ai_response", "ai_chat", res, ""))
+			}(msgText, sym, tf)
+
 		default:
 			c.SendEvent(NewServerEvent("error", "", nil, "unknown action: "+cmd.Action))
 		}

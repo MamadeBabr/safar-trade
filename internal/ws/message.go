@@ -7,10 +7,11 @@ import (
 
 // ClientCommand represents an incoming JSON message sent by a WebSocket client.
 type ClientCommand struct {
-	Action    string          `json:"action"`              // "subscribe", "unsubscribe", "ping", "get_chart_state", "save_chart_state"
+	Action    string          `json:"action"`              // "subscribe", "unsubscribe", "ping", "get_chart_state", "save_chart_state", "ai_chat"
 	Topics    []string        `json:"topics,omitempty"`    // e.g. ["candles:BTCUSDT:1m", "alerts"]
 	Symbol    string          `json:"symbol,omitempty"`    // e.g. "BTCUSDT" or "__layout__"
 	Timeframe string          `json:"timeframe,omitempty"` // e.g. "15m"
+	Message   string          `json:"message,omitempty"`   // Prompt text for "ai_chat"
 	Drawings  json.RawMessage `json:"drawings,omitempty"`  // Serialized Vela drawings document
 	Layout    json.RawMessage `json:"layout,omitempty"`    // Serialized chart layout/renderer config
 }

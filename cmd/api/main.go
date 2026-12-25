@@ -183,11 +183,14 @@ func main() {
 	chartStateHandler := handler.NewChartStateHandler(chartStateRepo)
 	watchlistRepo := repository.NewWatchlistRepository(dbPool)
 	watchlistHandler := handler.NewWatchlistHandler(watchlistRepo)
+	indicatorHandler := handler.NewIndicatorHandler(tfRepo)
 
 	// WebSocket Real-time Hub & Streaming Handler
 	wsHub := ws.NewHub(logger)
 	go wsHub.Run(ctx)
 	wsHandler := handler.NewWSHandler(wsHub, authService, subService, logger, cfg.CORSOrigin)
+	aiHandler := handler.NewAIHandler(wsHub, cfg.GeminiAPIKey, cfg.GeminiModel)
+	aiHandler.SetContextProviders(tfRepo, economicEventRepo, trendingStore, chartStateRepo)
 
 	// Wire real-time alert, chart state persistence & subscription hooks
 	ffIngester.SetAlertNotifier(wsHub.BroadcastAlert)
@@ -294,18 +297,34 @@ func main() {
 	dataHandler.RegisterRoutes(api, humaSubMW)
 	chartStateHandler.RegisterRoutes(api, humaAuthMW)
 	watchlistHandler.RegisterRoutes(api, humaAuthMW)
+	indicatorHandler.RegisterRoutes(api, humaSubMW)
+	aiHandler.RegisterRoutes(api, humaAuthMW)
 
 	// Serve Static Frontend UI from ./public
 	fileServer := http.FileServer(http.Dir("./public"))
 	mux.Handle("GET /", fileServer)
 
-	// 7. Apply Middleware Chain
+	// 7. Apply Middleware Chain (includes 5 req/min in-memory rate limit for /api/v1/ai/* routes)
+	rateLimiter := middleware.NewRateLimiter(5, time.Minute)
+	wsHub.SetAIChatHandler(func(ctx context.Context, userID int64, message, symbol, timeframe string) (any, error) {
+		key := fmt.Sprintf("ws-ai-user:%d", userID)
+		allowed, _, retryAfter := rateLimiter.Allow(key)
+		if !allowed {
+			retrySec := int(retryAfter.Seconds())
+			if retrySec < 1 {
+				retrySec = 1
+			}
+			return nil, fmt.Errorf("rate limit exceeded: max 5 AI requests per minute (retry in %ds)", retrySec)
+		}
+		return aiHandler.Chat(ctx, userID, message, symbol, timeframe)
+	})
 	appHandler := middleware.Chain(
 		mux,
 		middleware.Recoverer(logger),
 		middleware.RequestID,
 		middleware.Logger(logger),
 		middleware.CORS(cfg.CORSOrigin),
+		rateLimiter.Middleware(),
 	)
 
 	// 8. Start Background Scheduler if enabled

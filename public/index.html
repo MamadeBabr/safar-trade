@@ -4,6 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Safar Trade | Real-time Market Data & Alerts</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="favicon-192x192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
   <!-- Self-hosted Vela Charts (Apache-2.0, zero external CDN requests) -->
   <script src="vendor/vela.global.min.js"></script>
@@ -14,7 +17,7 @@
     <!-- Top Navigation Bar -->
     <header class="top-nav">
       <div class="nav-brand">
-        <div class="logo-icon">▲</div>
+        <img src="favicon-192x192.png" alt="Safar Trade" class="logo-img">
         <div class="brand-text">
           <span class="brand-title">SAFAR<span class="accent-text">TRADE</span></span>
           <span class="brand-subtitle">PRO TERMINAL</span>
@@ -92,18 +95,22 @@
 
         <form class="watchlist-bar" onsubmit="handleAddWatchlistSymbol(event)">
           <div class="watchlist-add-group">
+            <span class="watchlist-search-icon" aria-hidden="true">＋</span>
             <input
               type="text"
               id="watchlist-add-input"
-              class="form-control watchlist-input"
+              class="watchlist-input"
               list="watchlist-symbol-options"
-              placeholder="Add symbol to watchlist (e.g. BTCUSDT, PEPEUSDT)"
+              placeholder="Add symbol (e.g. BTCUSDT, SOLUSDT, PEPEUSDT)..."
               autocomplete="off"
             >
             <datalist id="watchlist-symbol-options"></datalist>
-            <button type="submit" class="btn btn-primary btn-sm">+ Add to Watchlist</button>
+            <button type="submit" class="btn btn-primary btn-sm watchlist-add-btn">Add Symbol</button>
           </div>
-          <button type="button" id="watchlist-reset-btn" class="btn btn-outline btn-sm" style="display: none;" onclick="resetWatchlistToDefault()">Reset Default</button>
+          <div class="watchlist-bar-right">
+            <span class="watchlist-hint">Click any card to open its chart</span>
+            <button type="button" id="watchlist-reset-btn" class="btn btn-outline btn-xs" style="display: none;" onclick="resetWatchlistToDefault()">Reset Default</button>
+          </div>
         </form>
 
         <!-- Ticker Cards Grid -->
@@ -150,14 +157,78 @@
               </select>
             </div>
 
+            <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span id="indicators-count-badge" class="badge badge-neutral" style="display:none; margin-left:4px;">0</span></button>
+            <button type="button" class="btn btn-sm btn-outline ai-copilot-btn" onclick="openAICopilotModal()">✨ AI Copilot</button>
             <button class="btn btn-sm btn-primary" onclick="loadCandleHistory()">Fetch Candles</button>
           </div>
         </div>
 
-        <!-- Candlestick Chart Container -->
-        <div class="chart-wrapper">
-          <div id="candlestick-chart-container" class="chart-container"></div>
-          <div id="chart-loader" class="chart-loader" style="display:none;">Loading Candles...</div>
+        <!-- Chart + Toggleable Right Side Pane (Watchlist & Economic Events) -->
+        <div class="chart-workspace">
+          <div class="chart-wrapper">
+            <div id="candlestick-chart-container" class="chart-container"></div>
+            <div id="chart-loader" class="chart-loader" style="display:none;">Loading Candles...</div>
+          </div>
+
+          <aside id="chart-side-pane" class="chart-side-pane open">
+            <!-- Side Pane: Watchlist -->
+            <div id="side-pane-watchlist" class="side-pane-view active">
+              <div class="side-pane-header">
+                <span class="side-pane-title">Watchlist</span>
+                <div class="side-pane-actions">
+                  <button type="button" class="side-icon-btn" title="Add symbol" onclick="toggleSideWatchlistAdd()">＋</button>
+                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+
+              <form id="side-watchlist-add-form" class="side-wl-add-form" style="display:none;" onsubmit="handleSideWatchlistAdd(event)">
+                <input
+                  type="text"
+                  id="side-watchlist-add-input"
+                  class="form-control side-wl-add-input"
+                  list="watchlist-symbol-options"
+                  placeholder="Add symbol (e.g. ETHUSDT)"
+                  autocomplete="off"
+                >
+                <button type="submit" class="btn btn-xs btn-primary">Add</button>
+              </form>
+
+              <div class="side-wl-cols">
+                <span>Symbol</span>
+                <span class="text-right">Last</span>
+                <span class="text-right">Chg</span>
+                <span class="text-right">Chg%</span>
+              </div>
+
+              <div id="side-watchlist-body" class="side-pane-scroll"></div>
+            </div>
+
+            <!-- Side Pane: Economic Events -->
+            <div id="side-pane-events" class="side-pane-view">
+              <div class="side-pane-header">
+                <span class="side-pane-title">Economic Events</span>
+                <div class="side-pane-actions">
+                  <button type="button" id="side-events-high-btn" class="side-pill-btn" title="High importance only" onclick="toggleSideEventsHighOnly()">High</button>
+                  <button type="button" class="side-icon-btn" title="Refresh events" onclick="loadEconomicEvents()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+
+              <div id="side-events-body" class="side-pane-scroll">
+                <div class="side-empty">Click refresh to load events.</div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- Vertical Icon Rail -->
+          <div class="chart-icon-rail" aria-label="Side panels">
+            <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Toggle Watchlist" onclick="toggleChartSidePane('watchlist')">
+              <span aria-hidden="true">☰</span>
+            </button>
+            <button type="button" id="rail-btn-events" class="rail-btn" title="Toggle Economic Events" onclick="toggleChartSidePane('events')">
+              <span aria-hidden="true">📅</span>
+            </button>
+          </div>
         </div>
 
         <!-- Detailed OHLCV Data Table -->
@@ -408,6 +479,75 @@
 
             <button type="submit" id="auth-submit-btn" class="btn btn-primary btn-block">Sign In</button>
           </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI Copilot Modal -->
+    <div id="ai-copilot-modal" class="modal-backdrop" style="display:none;" onclick="if (event.target === this) closeAICopilotModal()">
+      <div class="modal-box ai-modal-box">
+        <div class="modal-header">
+          <div>
+            <h2 class="indicators-modal-title">✨ AI Chart Copilot</h2>
+            <p class="indicators-modal-subtitle">Analyze the active chart, add indicators, or draw key levels.</p>
+          </div>
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            <button type="button" class="btn btn-xs btn-outline" onclick="undoLastAIDrawings()" title="Undo last AI drawing action">↩ Undo AI</button>
+            <button class="modal-close-btn" onclick="closeAICopilotModal()">✕</button>
+          </div>
+        </div>
+        <div class="modal-body ai-modal-body">
+          <div id="ai-chat-messages" class="ai-chat-messages">
+            <div class="ai-msg ai-msg-assistant">
+              Ask me to analyze the current chart, add indicators (e.g. RSI, MACD, EMA, Bollinger Bands), mark support/resistance lines, or switch timeframes.
+            </div>
+          </div>
+          <form id="ai-chat-form" class="ai-chat-form" onsubmit="handleAIChatSubmit(event)">
+            <input
+              type="text"
+              id="ai-chat-input"
+              class="form-control"
+              placeholder="e.g. Analyze BTCUSDT 15m, add RSI, and mark support..."
+              required
+              autocomplete="off"
+            >
+            <button type="submit" id="ai-chat-send-btn" class="btn btn-primary btn-sm">Send</button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Indicators Modal -->
+    <div id="indicators-modal" class="modal-backdrop" style="display:none;" onclick="if (event.target === this) closeIndicatorsModal()">
+      <div class="modal-box indicators-modal-box">
+        <div class="modal-header">
+          <div>
+            <h2 class="indicators-modal-title">Indicators</h2>
+            <p class="indicators-modal-subtitle">All built-in Vela technical studies (computed locally).</p>
+          </div>
+          <button class="modal-close-btn" onclick="closeIndicatorsModal()">✕</button>
+        </div>
+        <div class="modal-body indicators-modal-body">
+          <div class="form-group">
+            <input
+              type="text"
+              id="indicators-search-input"
+              class="form-control"
+              placeholder="Search indicators (e.g. RSI, MACD, EMA, Bollinger, SuperTrend, VWAP)..."
+              oninput="renderIndicatorsModal()"
+              autocomplete="off"
+            >
+          </div>
+
+          <div id="active-indicators-section" class="active-indicators-section" style="display:none;">
+            <div class="indicators-section-label">Active on Chart</div>
+            <div id="active-indicators-list" class="active-indicators-list"></div>
+          </div>
+
+          <div class="indicators-section-label">Available Indicators <span id="available-indicators-count" class="text-dim"></span></div>
+          <div id="indicators-catalog-list" class="indicators-catalog-list">
+            <div class="empty-state">Loading available indicators...</div>
+          </div>
         </div>
       </div>
     </div>

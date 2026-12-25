@@ -13,6 +13,9 @@ type ChartStateGetter func(ctx context.Context, userID int64, symbol string) (an
 // ChartStateSaver persists a user's chart state for the given symbol.
 type ChartStateSaver func(ctx context.Context, userID int64, symbol, timeframe string, drawings, layout json.RawMessage) (any, error)
 
+// AIChatHandler processes an AI chat request asynchronously over WebSocket.
+type AIChatHandler func(ctx context.Context, userID int64, message, symbol, timeframe string) (any, error)
+
 type topicAction struct {
 	client    *Client
 	topic     string
@@ -40,6 +43,20 @@ type Hub struct {
 
 	getChartState  ChartStateGetter
 	saveChartState ChartStateSaver
+	aiChatHandler  AIChatHandler
+}
+
+// SetAIChatHandler registers the callback used for WebSocket "ai_chat" requests.
+func (h *Hub) SetAIChatHandler(fn AIChatHandler) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.aiChatHandler = fn
+}
+
+func (h *Hub) getAIChatHandler() AIChatHandler {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.aiChatHandler
 }
 
 // SetChartStateHandlers registers persistence callbacks for WebSocket chart state commands.

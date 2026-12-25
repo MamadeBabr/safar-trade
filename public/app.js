@@ -35,6 +35,8 @@ const state = {
 
   // Charting (Vela Charts - self-hosted)
   chart: null,
+  chartSidePane: 'watchlist', // 'watchlist' | 'events' | null
+  sideEventsHighOnly: false,
   velaProviderRegistered: false,
   velaLiveSub: null,       // { symbol, timeframe, fn }
   chartCandles: [],        // Current array of OHLCV bars
@@ -45,6 +47,8 @@ const state = {
   saveDrawingsTimer: null,
   saveLayoutTimer: null,
   loadedDrawingsSymbol: null,
+  indicatorCatalog: [],
+  pendingIndicatorsToRestore: null,
 
   // WebSocket & Polling
   ws: null,
@@ -584,6 +588,9 @@ function updateTickerData(symbol, candle, flash = true) {
       card.classList.add('flash-down');
     }
   }
+
+  // Keep chart side-pane watchlist row in sync live
+  renderSideWatchlistRow(symbol, candle);
 }
 
 function renderMarketGrid() {
@@ -652,6 +659,7 @@ function renderMarketGrid() {
       </div>
     `;
   }).join('');
+  renderSideWatchlist();
 }
 
 function openDeepDiveChart(symbol) {
@@ -659,6 +667,216 @@ function openDeepDiveChart(symbol) {
   const select = document.getElementById('chart-symbol-select');
   if (select) select.value = symbol;
   switchTab('chart');
+  renderSideWatchlist();
+}
+
+// =============================================================================
+// 5b. CHART RIGHT SIDE PANE (TOGGLEABLE WATCHLIST & ECONOMIC EVENTS)
+// =============================================================================
+function toggleChartSidePane(pane) {
+  const target = (pane && state.chartSidePane === pane) ? null : pane;
+  state.chartSidePane = target;
+
+  const paneEl = document.getElementById('chart-side-pane');
+  const wlView = document.getElementById('side-pane-watchlist');
+  const evView = document.getElementById('side-pane-events');
+  const wlBtn = document.getElementById('rail-btn-watchlist');
+  const evBtn = document.getElementById('rail-btn-events');
+
+  if (paneEl) paneEl.classList.toggle('open', target !== null);
+  if (wlView) wlView.classList.toggle('active', target === 'watchlist');
+  if (evView) evView.classList.toggle('active', target === 'events');
+  if (wlBtn) wlBtn.classList.toggle('active', target === 'watchlist');
+  if (evBtn) evBtn.classList.toggle('active', target === 'events');
+
+  if (target === 'watchlist') {
+    renderSideWatchlist();
+  } else if (target === 'events') {
+    if (!state.economicEvents || state.economicEvents.length === 0) {
+      loadEconomicEvents();
+    } else {
+      renderSideEconomicEvents();
+    }
+  }
+
+  requestAnimationFrame(() => {
+    if (state.chart && typeof state.chart.resize === 'function') {
+      state.chart.resize();
+    }
+  });
+}
+
+function toggleSideWatchlistAdd() {
+  const form = document.getElementById('side-watchlist-add-form');
+  if (!form) return;
+  const show = form.style.display === 'none';
+  form.style.display = show ? 'flex' : 'none';
+  if (show) {
+    const input = document.getElementById('side-watchlist-add-input');
+    if (input) input.focus();
+  }
+}
+
+async function handleSideWatchlistAdd(event) {
+  event.preventDefault();
+  const input = document.getElementById('side-watchlist-add-input');
+  if (!input) return;
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to customize your watchlist.', 'info');
+    return;
+  }
+  const symbol = input.value.trim().toUpperCase();
+  if (!symbol) return;
+  const current = getActiveWatchlistSymbols();
+  if (current.includes(symbol)) {
+    showToast(`${symbol} is already in your watchlist.`, 'info');
+    input.value = '';
+    return;
+  }
+  input.value = '';
+  await saveWatchlist([...current, symbol]);
+  renderSideWatchlist();
+  showToast(`Added ${symbol} to your watchlist.`, 'success');
+}
+
+function formatCompactPrice(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num === 0) return '--';
+  if (Math.abs(num) >= 1000) return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (Math.abs(num) >= 1) return num.toFixed(3);
+  return num.toFixed(5);
+}
+
+function renderSideWatchlistRowHtml(sym) {
+  const ticker = state.tickers[sym];
+  const open = ticker ? parseFloat(ticker.o || ticker.open || 0) : 0;
+  const close = ticker ? parseFloat(ticker.c || ticker.close || 0) : 0;
+  const chg = (open > 0 && close > 0) ? (close - open) : 0;
+  const chgPct = (open > 0 && close > 0) ? ((chg / open) * 100) : 0;
+  const isPos = chg >= 0;
+  const cls = (open > 0 && close > 0) ? (isPos ? 'text-green' : 'text-red') : 'text-dim';
+  const sign = (open > 0 && close > 0 && isPos) ? '+' : '';
+  const safeSym = escapeHtml(sym);
+  const shortCode = sym.replace(/_FUTURES$/i, '').replace(/USDT$/i, '').slice(0, 3);
+  const activeCls = sym === state.selectedSymbol ? 'active' : '';
+
+  return `
+    <div id="side-wl-row-${safeSym}" class="side-wl-row ${activeCls}" onclick="onSymbolChange('${safeSym}')">
+      <div class="side-wl-sym-cell">
+        <span class="side-wl-avatar">${escapeHtml(shortCode)}</span>
+        <span class="side-wl-sym">${safeSym}</span>
+      </div>
+      <span class="side-wl-num side-wl-last">${close > 0 ? formatCompactPrice(close) : '--'}</span>
+      <span class="side-wl-num ${cls}">${(open > 0 && close > 0) ? `${sign}${formatCompactPrice(chg)}` : '--'}</span>
+      <span class="side-wl-num ${cls}">${(open > 0 && close > 0) ? `${sign}${chgPct.toFixed(2)}%` : '--'}</span>
+    </div>
+  `;
+}
+
+function renderSideWatchlistRow(sym, candle) {
+  const row = document.getElementById(`side-wl-row-${sym}`);
+  if (!row || !candle) return;
+  const open = parseFloat(candle.o || candle.open || 0);
+  const close = parseFloat(candle.c || candle.close || 0);
+  if (!(close > 0)) return;
+  const nums = row.querySelectorAll('.side-wl-num');
+  if (nums.length < 3) return;
+  nums[0].textContent = formatCompactPrice(close);
+  if (open > 0) {
+    const chg = close - open;
+    const chgPct = (chg / open) * 100;
+    const isPos = chg >= 0;
+    const cls = isPos ? 'text-green' : 'text-red';
+    const sign = isPos ? '+' : '';
+    nums[1].className = `side-wl-num ${cls}`;
+    nums[1].textContent = `${sign}${formatCompactPrice(chg)}`;
+    nums[2].className = `side-wl-num ${cls}`;
+    nums[2].textContent = `${sign}${chgPct.toFixed(2)}%`;
+  }
+}
+
+function renderSideWatchlist() {
+  const body = document.getElementById('side-watchlist-body');
+  if (!body) return;
+
+  const symbols = getActiveWatchlistSymbols();
+  const spot = symbols.filter(s => !s.endsWith('_FUTURES'));
+  const futures = symbols.filter(s => s.endsWith('_FUTURES'));
+
+  const parts = [];
+  if (spot.length > 0) {
+    parts.push(`<div class="side-wl-group-label">CRYPTO SPOT</div>`);
+    parts.push(spot.map(renderSideWatchlistRowHtml).join(''));
+  }
+  if (futures.length > 0) {
+    parts.push(`<div class="side-wl-group-label">FUTURES</div>`);
+    parts.push(futures.map(renderSideWatchlistRowHtml).join(''));
+  }
+  body.innerHTML = parts.length > 0 ? parts.join('') : `<div class="side-empty">No symbols in watchlist.</div>`;
+}
+
+function toggleSideEventsHighOnly() {
+  state.sideEventsHighOnly = !state.sideEventsHighOnly;
+  const btn = document.getElementById('side-events-high-btn');
+  if (btn) btn.classList.toggle('active', state.sideEventsHighOnly);
+  renderSideEconomicEvents();
+}
+
+function renderSideEconomicEvents() {
+  const body = document.getElementById('side-events-body');
+  if (!body) return;
+
+  let items = (state.economicEvents || []).map(evt => ({
+    evt,
+    dateObj: parseEventDate(evt),
+  })).filter(i => i.dateObj !== null);
+
+  if (state.sideEventsHighOnly) {
+    items = items.filter(i => String(i.evt.impact_name || i.evt.impact || '').toLowerCase() === 'high');
+  }
+
+  items.sort((a, b) => a.dateObj.getTime() - b.dateObj.getTime());
+  items = items.slice(0, 60);
+
+  if (items.length === 0) {
+    body.innerHTML = `<div class="side-empty">${state.sideEventsHighOnly ? 'No high-importance events.' : 'No economic events loaded.'}</div>`;
+    return;
+  }
+
+  const groups = new Map();
+  for (const item of items) {
+    const d = item.dateObj;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!groups.has(key)) groups.set(key, { dateObj: d, items: [] });
+    groups.get(key).items.push(item);
+  }
+
+  body.innerHTML = Array.from(groups.values()).map(g => {
+    const dayLabel = g.dateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    const rows = g.items.map(({ evt, dateObj }) => {
+      const timeStr = dateObj.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const code = String(evt.country || evt.currency || '').toUpperCase();
+      const meta = COUNTRY_META[code] || COUNTRY_META[String(evt.currency || '').toUpperCase()];
+      const flag = meta ? meta.flag : '🌐';
+      const impact = evt.impact_name || evt.impact || 'Low';
+      return `
+        <div class="side-ev-row">
+          <div class="side-ev-top">
+            <span class="side-ev-left"><span class="font-mono">${timeStr}</span><span>${flag}</span><span>${escapeHtml(code)}</span></span>
+            ${renderImpactBars(impact)}
+          </div>
+          <div class="side-ev-title">${escapeHtml(evt.name)}</div>
+          <div class="side-ev-vals">
+            <span>A: <strong>${escapeHtml(evt.actual || '--')}</strong></span>
+            <span>F: ${escapeHtml(evt.forecast || '--')}</span>
+            <span>P: ${escapeHtml(evt.previous || '--')}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+    return `<div class="side-ev-day">${escapeHtml(dayLabel)}</div>${rows}`;
+  }).join('');
 }
 
 // =============================================================================
@@ -862,7 +1080,179 @@ function initChartIfNeeded() {
 }
 
 // =============================================================================
-// 6b. CHART DRAWINGS & LAYOUT PERSISTENCE (CROSS-DEVICE SYNC)
+// 6b. BUILT-IN VELA INDICATORS PICKER (ALL AVAILABLE NATIVE STUDIES)
+// =============================================================================
+function updateIndicatorsCountBadge() {
+  const badge = document.getElementById('indicators-count-badge');
+  if (!badge) return;
+  const count = state.chart && typeof state.chart.indicators === 'function'
+    ? state.chart.indicators().length
+    : 0;
+  badge.textContent = String(count);
+  badge.style.display = count > 0 ? 'inline-block' : 'none';
+}
+
+async function openIndicatorsModal() {
+  const modal = document.getElementById('indicators-modal');
+  if (!modal) return;
+  modal.style.display = 'flex';
+
+  initChartIfNeeded();
+  const listEl = document.getElementById('indicators-catalog-list');
+  if (!state.chart || typeof state.chart.availableNativeIndicators !== 'function') {
+    if (listEl) listEl.innerHTML = `<div class="empty-state text-red">Open the chart tab first to load indicators.</div>`;
+    return;
+  }
+
+  try {
+    state.indicatorCatalog = await state.chart.availableNativeIndicators();
+  } catch (err) {
+    console.warn('Could not load Vela indicators catalog:', err);
+    if (listEl) listEl.innerHTML = `<div class="empty-state text-red">Failed to load indicators: ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  renderIndicatorsModal();
+  const searchEl = document.getElementById('indicators-search-input');
+  if (searchEl) searchEl.focus();
+}
+
+function closeIndicatorsModal() {
+  const modal = document.getElementById('indicators-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+function renderIndicatorsModal() {
+  const activeSec = document.getElementById('active-indicators-section');
+  const activeListEl = document.getElementById('active-indicators-list');
+  const catalogEl = document.getElementById('indicators-catalog-list');
+  const countEl = document.getElementById('available-indicators-count');
+  const searchEl = document.getElementById('indicators-search-input');
+  if (!catalogEl) return;
+
+  updateIndicatorsCountBadge();
+
+  const activeHandles = state.chart && typeof state.chart.indicators === 'function'
+    ? state.chart.indicators()
+    : [];
+
+  if (activeSec && activeListEl) {
+    if (activeHandles.length > 0) {
+      activeSec.style.display = 'block';
+      activeListEl.innerHTML = activeHandles.map(h => {
+        const title = escapeHtml(h.title || h.nativeType || h.id);
+        const safeId = escapeHtml(h.id);
+        const eyeIcon = h.visible ? '👁' : '🙈';
+        return `
+          <span class="active-ind-chip">
+            <span>${title}</span>
+            <button type="button" title="Toggle visibility" onclick="toggleChartIndicatorVisibility('${safeId}')">${eyeIcon}</button>
+            <button type="button" title="Remove" onclick="removeChartIndicator('${safeId}')">✕</button>
+          </span>
+        `;
+      }).join('');
+    } else {
+      activeSec.style.display = 'none';
+      activeListEl.innerHTML = '';
+    }
+  }
+
+  const query = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  const catalog = (state.indicatorCatalog || []).filter(item => {
+    if (!query) return true;
+    const hay = `${item.title || ''} ${item.type || ''} ${item.shortTitle || ''} ${item.category || ''}`.toLowerCase();
+    return hay.includes(query);
+  });
+
+  if (countEl) {
+    countEl.textContent = `(${catalog.length})`;
+  }
+
+  if (catalog.length === 0) {
+    catalogEl.innerHTML = `<div class="empty-state">No indicators match "${escapeHtml(query)}".</div>`;
+    return;
+  }
+
+  catalogEl.innerHTML = catalog.map(item => {
+    const type = item.type;
+    const name = escapeHtml(item.title || item.shortTitle || type);
+    const meta = escapeHtml(item.category || type);
+    const safeType = escapeHtml(type);
+    const isPresent = activeHandles.some(h => h.nativeType === type);
+    const btnLabel = (isPresent && item.singleInstance) ? 'Added' : '+ Add';
+    const disabledAttr = (isPresent && item.singleInstance) ? 'disabled' : '';
+
+    return `
+      <div class="ind-item-card">
+        <div class="ind-item-info">
+          <div class="ind-item-name">${name}</div>
+          <div class="ind-item-meta">${meta}</div>
+        </div>
+        <button type="button" class="btn btn-xs ${disabledAttr ? 'btn-secondary' : 'btn-primary'}" ${disabledAttr} onclick="addChartIndicator('${safeType}')">${btnLabel}</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function addChartIndicator(type) {
+  if (!state.chart || typeof state.chart.addNativeIndicator !== 'function') return;
+  try {
+    state.chart.addNativeIndicator(type);
+    updateIndicatorsCountBadge();
+    scheduleSaveChartLayout();
+    renderIndicatorsModal();
+    showToast(`Added indicator: ${type}`, 'success', 2000);
+  } catch (err) {
+    showToast(err.message || `Could not add ${type}`, 'error');
+  }
+}
+
+
+function removeChartIndicator(id) {
+  if (!state.chart || typeof state.chart.indicators !== 'function') return;
+  const handle = state.chart.indicators().find(h => h.id === id);
+  if (handle && typeof handle.remove === 'function') {
+    handle.remove();
+    updateIndicatorsCountBadge();
+    scheduleSaveChartLayout();
+    renderIndicatorsModal();
+  }
+}
+
+function toggleChartIndicatorVisibility(id) {
+  if (!state.chart || typeof state.chart.indicators !== 'function') return;
+  const handle = state.chart.indicators().find(h => h.id === id);
+  if (handle && typeof handle.setVisible === 'function') {
+    handle.setVisible(!handle.visible);
+    renderIndicatorsModal();
+  }
+}
+
+function restoreSavedIndicators(types) {
+  if (!state.chart || typeof state.chart.addNativeIndicator !== 'function') return;
+  if (!Array.isArray(types) || types.length === 0) return;
+
+  const existing = typeof state.chart.presentNativeIndicators === 'function'
+    ? new Set(state.chart.presentNativeIndicators())
+    : new Set();
+
+  for (const type of types) {
+    if (typeof type !== 'string' || !type) continue;
+    if (type === 'volume' && existing.has('volume')) continue;
+    if (!existing.has(type)) {
+      try {
+        state.chart.addNativeIndicator(type);
+        existing.add(type);
+      } catch (err) {
+        console.warn('Could not restore indicator:', type, err);
+      }
+    }
+  }
+  updateIndicatorsCountBadge();
+}
+
+// =============================================================================
+// 6c. CHART DRAWINGS & LAYOUT PERSISTENCE (CROSS-DEVICE SYNC)
 // =============================================================================
 const CHART_LAYOUT_KEY = '__layout__';
 
@@ -964,11 +1354,15 @@ async function saveChartLayoutNow() {
   const rendererConfig = state.chart && state.chart.renderer && typeof state.chart.renderer.getConfig === 'function'
     ? state.chart.renderer.getConfig()
     : null;
+  const activeIndicators = state.chart && typeof state.chart.presentNativeIndicators === 'function'
+    ? state.chart.presentNativeIndicators()
+    : [];
   const layoutObj = {
     selectedSymbol: state.selectedSymbol,
     selectedTimeframe: state.selectedTimeframe,
     selectedCountback: state.selectedCountback,
     renderer: rendererConfig,
+    indicators: activeIndicators,
   };
 
   // Primary path: send over WebSocket
@@ -1027,6 +1421,14 @@ function applyChartLayoutPayload(res) {
       state.chart.renderer.applyConfig(layout.renderer);
     } finally {
       state.isRestoringChartState = false;
+    }
+  }
+
+  if (Array.isArray(layout.indicators) && layout.indicators.length > 0) {
+    if (state.chart) {
+      restoreSavedIndicators(layout.indicators);
+    } else {
+      state.pendingIndicatorsToRestore = layout.indicators;
     }
   }
 }
@@ -1142,6 +1544,12 @@ async function loadCandleHistory() {
       if (state.token && state.loadedDrawingsSymbol !== symbol) {
         await loadChartDrawingsForSymbol(symbol);
       }
+      if (state.pendingIndicatorsToRestore) {
+        const toRestore = state.pendingIndicatorsToRestore;
+        state.pendingIndicatorsToRestore = null;
+        restoreSavedIndicators(toRestore);
+      }
+      updateIndicatorsCountBadge();
     }
   } catch (err) {
     console.error('Vela chart market load error:', err);
@@ -1211,7 +1619,10 @@ function updatePriceDisplay(price, timestamp) {
 async function onSymbolChange(newSymbol) {
   await flushPendingChartSaves();
   state.selectedSymbol = newSymbol;
+  const select = document.getElementById('chart-symbol-select');
+  if (select) select.value = newSymbol;
   state.loadedDrawingsSymbol = null;
+  renderSideWatchlist();
   scheduleSaveChartLayout();
   loadCandleHistory();
 }
@@ -1404,12 +1815,12 @@ async function cancelSubscription() {
     renderUserNav();
     loadSubscriptionsTab();
     // Reset watchlist to default on logout
-  state.watchlist = [...state.defaultWatchlist];
-  state.watchlistIsDefault = true;
-  renderWatchlistMeta();
-  renderMarketGrid();
+    state.watchlist = [...state.defaultWatchlist];
+    state.watchlistIsDefault = true;
+    renderWatchlistMeta();
+    renderMarketGrid();
 
-  // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
+    // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
     state.chartLayoutLoaded = false;
     state.loadedDrawingsSymbol = null;
     clearTimeout(state.saveDrawingsTimer);
@@ -1564,6 +1975,7 @@ async function loadEconomicEvents() {
     state.economicEvents = Array.isArray(res?.events) ? res.events : [];
     populateEventsCountryFilter(state.economicEvents);
     renderEconomicCalendar();
+    renderSideEconomicEvents();
   } catch (err) {
     state.economicEvents = [];
     const countBadge = document.getElementById('events-count-badge');
@@ -2139,12 +2551,12 @@ function clearAlerts() {
 function initWebSocket() {
   if (!state.token || !hasActiveSubscription()) {
     // Reset watchlist to default on logout
-  state.watchlist = [...state.defaultWatchlist];
-  state.watchlistIsDefault = true;
-  renderWatchlistMeta();
-  renderMarketGrid();
+    state.watchlist = [...state.defaultWatchlist];
+    state.watchlistIsDefault = true;
+    renderWatchlistMeta();
+    renderMarketGrid();
 
-  // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
+    // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
     state.chartLayoutLoaded = false;
     state.loadedDrawingsSymbol = null;
     clearTimeout(state.saveDrawingsTimer);
@@ -2322,8 +2734,168 @@ function handleWSMessage(msg) {
     }
   } else if (msg.type === 'chart_state_saved') {
     console.log('Chart state saved via WS:', msg.data?.symbol);
+  } else if (msg.type === 'chart_command') {
+    handleAIChartCommand(msg.data);
+  } else if (msg.type === 'ai_response') {
+    finishAIChatRequest(msg.data, null);
+  } else if (msg.type === 'ai_error') {
+    finishAIChatRequest(null, msg.message || 'AI request failed');
   } else if (msg.type === 'status') {
     console.log('WS Server Status:', msg.message, msg.data);
+  }
+}
+
+function undoLastAIDrawings() {
+  if (!state.chart || !state.chart.drawings || !state.lastDrawingsSnapshot) return false;
+  try {
+    state.chart.drawings.fromJSON(state.lastDrawingsSnapshot);
+    state.lastDrawingsSnapshot = null;
+    scheduleSaveChartDrawings(state.selectedSymbol);
+    return true;
+  } catch (err) {
+    console.warn('Failed to undo AI drawings:', err);
+    return false;
+  }
+}
+
+function handleAIChartCommand(cmd) {
+  if (!cmd || typeof cmd.action !== 'string') return;
+  const action = cmd.action.trim();
+  const payload = cmd.payload && typeof cmd.payload === 'object' ? cmd.payload : {};
+
+  switch (action) {
+    case 'set_market': {
+      let changed = false;
+      if (typeof payload.symbol === 'string' && payload.symbol.trim()) {
+        const nextSymbol = payload.symbol.trim().toUpperCase();
+        state.selectedSymbol = nextSymbol;
+        state.loadedDrawingsSymbol = null;
+        const select = document.getElementById('chart-symbol-select');
+        if (select) select.value = nextSymbol;
+        changed = true;
+      }
+      if (typeof payload.timeframe === 'string' && payload.timeframe.trim()) {
+        const nextTf = payload.timeframe.trim();
+        state.selectedTimeframe = nextTf;
+        document.querySelectorAll('#timeframe-selector .tf-btn').forEach(b => {
+          if (b.dataset.tf === nextTf) b.classList.add('active');
+          else b.classList.remove('active');
+        });
+        changed = true;
+      }
+      if (payload.countback !== undefined && payload.countback !== null) {
+        const nextCb = parseInt(payload.countback, 10);
+        if (Number.isFinite(nextCb) && nextCb > 0) {
+          state.selectedCountback = nextCb;
+          const cbSelect = document.getElementById('chart-countback');
+          if (cbSelect) cbSelect.value = String(nextCb);
+          changed = true;
+        }
+      }
+      if (changed) {
+        scheduleSaveChartLayout();
+        loadCandleHistory();
+      }
+      break;
+    }
+
+    case 'add_indicator': {
+      if (typeof payload.type === 'string' && payload.type.trim()) {
+        addChartIndicator(payload.type.trim());
+      }
+      break;
+    }
+
+    case 'remove_indicator': {
+      if (!state.chart || typeof state.chart.indicators !== 'function') break;
+      const list = state.chart.indicators();
+      const targetId = typeof payload.id === 'string' ? payload.id.trim() : '';
+      const targetType = typeof payload.type === 'string' ? payload.type.trim() : '';
+      let removed = false;
+      for (const handle of list) {
+        if ((targetId && handle.id === targetId) || (!targetId && targetType && handle.type === targetType)) {
+          if (typeof handle.remove === 'function') {
+            handle.remove();
+            removed = true;
+            if (targetId) break;
+          }
+        }
+      }
+      if (removed) {
+        updateIndicatorsCountBadge();
+        scheduleSaveChartLayout();
+        renderIndicatorsModal();
+      }
+      break;
+    }
+
+    case 'add_drawing': {
+      if (state.activeTab !== 'chart' && typeof switchTab === 'function') {
+        switchTab('chart');
+      }
+      if (!state.chart || !state.chart.drawings || typeof state.chart.drawings.add !== 'function') break;
+      if (typeof payload.type !== 'string' || !payload.type.trim() || !Array.isArray(payload.anchors)) break;
+      if (typeof state.chart.drawings.toJSON === 'function') {
+        state.lastDrawingsSnapshot = state.chart.drawings.toJSON();
+      }
+      const extraProps = payload.props && typeof payload.props === 'object' ? payload.props : {};
+      state.chart.drawings.add(payload.type.trim(), {
+        paneId: 'price',
+        anchors: payload.anchors,
+        ...extraProps,
+      });
+      scheduleSaveChartDrawings(state.selectedSymbol);
+      break;
+    }
+
+    case 'clear_drawings': {
+      if (!state.chart || !state.chart.drawings || typeof state.chart.drawings.fromJSON !== 'function') break;
+      if (typeof state.chart.drawings.toJSON === 'function') {
+        state.lastDrawingsSnapshot = state.chart.drawings.toJSON();
+      }
+      state.chart.drawings.fromJSON({ version: 1, drawings: [] });
+      scheduleSaveChartDrawings(state.selectedSymbol);
+      break;
+    }
+
+    case 'set_range': {
+      if (!state.chart || typeof state.chart.setVisibleRangePreset !== 'function') break;
+      if (typeof payload.preset === 'string' && payload.preset.trim()) {
+        state.chart.setVisibleRangePreset(payload.preset.trim());
+      }
+      break;
+    }
+
+    case 'update_watchlist': {
+      if (Array.isArray(payload.symbols)) {
+        saveWatchlist(payload.symbols);
+      }
+      break;
+    }
+
+    case 'capture_screenshot': {
+      if (!state.chart || !state.chart.renderer || typeof state.chart.renderer.screenshot !== 'function') break;
+      try {
+        const result = state.chart.renderer.screenshot();
+        if (result && typeof result.then === 'function') {
+          result.then(dataUrl => {
+            state.lastChartScreenshot = dataUrl;
+            console.log('AI chart screenshot captured');
+          }).catch(err => {
+            console.warn('Failed to capture chart screenshot:', err);
+          });
+        } else {
+          state.lastChartScreenshot = result;
+          console.log('AI chart screenshot captured');
+        }
+      } catch (err) {
+        console.warn('Failed to capture chart screenshot:', err);
+      }
+      break;
+    }
+
+    default:
+      console.warn('Unknown AI chart command action:', action);
   }
 }
 
@@ -2334,6 +2906,101 @@ function setWSStatus(status, text) {
 
   container.className = `status-indicator ${status}`;
   textElem.textContent = text;
+}
+
+// =============================================================================
+// 11. AI COPILOT MODAL
+// =============================================================================
+function openAICopilotModal() {
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to use AI Copilot.', 'info');
+    return;
+  }
+  const modal = document.getElementById('ai-copilot-modal');
+  if (modal) modal.style.display = 'flex';
+  const input = document.getElementById('ai-chat-input');
+  if (input) input.focus();
+}
+
+function closeAICopilotModal() {
+  const modal = document.getElementById('ai-copilot-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+function appendAIMessage(role, text, metaText = '') {
+  const list = document.getElementById('ai-chat-messages');
+  if (!list) return;
+  const div = document.createElement('div');
+  div.className = `ai-msg ${role === 'user' ? 'ai-msg-user' : 'ai-msg-assistant'}`;
+  div.textContent = text;
+  if (metaText) {
+    const meta = document.createElement('div');
+    meta.className = 'ai-msg-meta';
+    meta.textContent = metaText;
+    div.appendChild(meta);
+  }
+  list.appendChild(div);
+  list.scrollTop = list.scrollHeight;
+  return div;
+}
+
+function finishAIChatRequest(res, errorMsg) {
+  if (state.pendingAIChatEl) {
+    state.pendingAIChatEl.remove();
+    state.pendingAIChatEl = null;
+  }
+  const sendBtn = document.getElementById('ai-chat-send-btn');
+  if (sendBtn) sendBtn.disabled = false;
+
+  if (errorMsg) {
+    appendAIMessage('assistant', `Error: ${errorMsg}`);
+    return;
+  }
+  const cmds = Array.isArray(res?.commands_dispatched) ? res.commands_dispatched : [];
+  const meta = cmds.length > 0
+    ? `Executed ${cmds.length} chart action${cmds.length === 1 ? '' : 's'}: ${cmds.map(c => c.action).join(', ')}`
+    : (res?.model ? `Model: ${res.model}` : '');
+  appendAIMessage('assistant', res?.analysis || 'Done.', meta);
+}
+
+async function handleAIChatSubmit(event) {
+  event.preventDefault();
+  const input = document.getElementById('ai-chat-input');
+  const sendBtn = document.getElementById('ai-chat-send-btn');
+  if (!input) return;
+
+  const message = input.value.trim();
+  if (!message) return;
+
+  input.value = '';
+  appendAIMessage('user', message);
+  state.pendingAIChatEl = appendAIMessage('assistant', 'Analyzing chart & live indicators...');
+  if (sendBtn) sendBtn.disabled = true;
+
+  // Primary path: send over WebSocket so long AI calls never hit HTTP WriteTimeout
+  const sent = sendWSRaw({
+    action: 'ai_chat',
+    message,
+    symbol: state.selectedSymbol,
+    timeframe: state.selectedTimeframe,
+  });
+  if (sent) return;
+
+  // Fallback: REST POST when WebSocket isn't open
+  try {
+    const res = await apiCall('/api/v1/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        symbol: state.selectedSymbol,
+        timeframe: state.selectedTimeframe,
+      }),
+    });
+    finishAIChatRequest(res, null);
+  } catch (err) {
+    finishAIChatRequest(null, err.message);
+  }
 }
 
 // =============================================================================
