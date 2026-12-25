@@ -1,8 +1,10 @@
 package ws
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,7 +16,7 @@ const (
 	writeWait      = 10 * time.Second
 	pongWait       = 60 * time.Second
 	pingPeriod     = (pongWait * 9) / 10
-	maxMessageSize = 8192
+	maxMessageSize = 256 * 1024
 	sendBufferSize = 256
 )
 
@@ -187,6 +189,68 @@ func (c *Client) ReadPump() {
 
 		case "ping":
 			c.SendEvent(NewServerEvent("pong", "", nil, "pong"))
+
+		case "get_chart_state":
+			getter, _ := c.hub.chartStateHandlers()
+			if getter == nil {
+				c.SendEvent(NewServerEvent("error", "", nil, "chart state storage unavailable"))
+				continue
+			}
+			symbol := strings.TrimSpace(cmd.Symbol)
+			if symbol == "" {
+				c.SendEvent(NewServerEvent("error", "", nil, "symbol is required for get_chart_state"))
+				continue
+			}
+			if symbol != "__layout__" {
+				symbol = strings.ToUpper(symbol)
+			}
+			go func(sym string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				res, err := getter(ctx, c.userID, sym)
+				if err != nil {
+					if c.logger != nil {
+						c.logger.Warn("ws get_chart_state failed", slog.Int64("user_id", c.userID), slog.String("symbol", sym), slog.Any("error", err))
+					}
+					c.SendEvent(NewServerEvent("error", "", map[string]any{"action": "get_chart_state", "symbol": sym}, "failed to load chart state"))
+					return
+				}
+				c.SendEvent(NewServerEvent("chart_state", "chart_state:"+sym, res, ""))
+			}(symbol)
+
+		case "save_chart_state":
+			_, saver := c.hub.chartStateHandlers()
+			if saver == nil {
+				c.SendEvent(NewServerEvent("error", "", nil, "chart state storage unavailable"))
+				continue
+			}
+			symbol := strings.TrimSpace(cmd.Symbol)
+			if symbol == "" {
+				c.SendEvent(NewServerEvent("error", "", nil, "symbol is required for save_chart_state"))
+				continue
+			}
+			if symbol != "__layout__" {
+				symbol = strings.ToUpper(symbol)
+			}
+			tf := strings.TrimSpace(cmd.Timeframe)
+			if tf == "" {
+				tf = "15m"
+			}
+			drawings := append(json.RawMessage(nil), cmd.Drawings...)
+			layout := append(json.RawMessage(nil), cmd.Layout...)
+			go func(sym, timeframe string, dr, ly json.RawMessage) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				saved, err := saver(ctx, c.userID, sym, timeframe, dr, ly)
+				if err != nil {
+					if c.logger != nil {
+						c.logger.Warn("ws save_chart_state failed", slog.Int64("user_id", c.userID), slog.String("symbol", sym), slog.Any("error", err))
+					}
+					c.SendEvent(NewServerEvent("error", "", map[string]any{"action": "save_chart_state", "symbol": sym}, "failed to save chart state"))
+					return
+				}
+				c.SendEvent(NewServerEvent("chart_state_saved", "chart_state:"+sym, saved, "chart state saved"))
+			}(symbol, tf, drawings, layout)
 
 		default:
 			c.SendEvent(NewServerEvent("error", "", nil, "unknown action: "+cmd.Action))

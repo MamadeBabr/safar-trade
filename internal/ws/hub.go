@@ -2,9 +2,16 @@ package ws
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 )
+
+// ChartStateGetter loads a user's persisted chart state for the given symbol.
+type ChartStateGetter func(ctx context.Context, userID int64, symbol string) (any, error)
+
+// ChartStateSaver persists a user's chart state for the given symbol.
+type ChartStateSaver func(ctx context.Context, userID int64, symbol, timeframe string, drawings, layout json.RawMessage) (any, error)
 
 type topicAction struct {
 	client    *Client
@@ -30,6 +37,23 @@ type Hub struct {
 	unregister   chan *Client
 	topicActions chan topicAction
 	broadcast    chan broadcastMessage
+
+	getChartState  ChartStateGetter
+	saveChartState ChartStateSaver
+}
+
+// SetChartStateHandlers registers persistence callbacks for WebSocket chart state commands.
+func (h *Hub) SetChartStateHandlers(getter ChartStateGetter, saver ChartStateSaver) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.getChartState = getter
+	h.saveChartState = saver
+}
+
+func (h *Hub) chartStateHandlers() (ChartStateGetter, ChartStateSaver) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.getChartState, h.saveChartState
 }
 
 // NewHub creates a new WebSocket Hub.

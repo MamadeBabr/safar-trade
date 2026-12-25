@@ -15,6 +15,15 @@ const state = {
 
   // Market & Navigation
   activeTab: 'market',
+  defaultWatchlist: [
+    'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
+    'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT'
+  ],
+  watchlist: [
+    'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
+    'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT'
+  ],
+  watchlistIsDefault: true,
   symbols: [
     'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
     'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'SUIUSDT'
@@ -31,6 +40,11 @@ const state = {
   chartCandles: [],        // Current array of OHLCV bars
   isChartLoading: false,
   chartLoadId: 0,
+  chartLayoutLoaded: false,
+  isRestoringChartState: false,
+  saveDrawingsTimer: null,
+  saveLayoutTimer: null,
+  loadedDrawingsSymbol: null,
 
   // WebSocket & Polling
   ws: null,
@@ -42,11 +56,15 @@ const state = {
   alerts: [],
   unreadAlerts: 0,
 
-  // Trending & Notes
+  // Trending, Notes & Economic Calendar
   trendingTokens: [],
   trendingFilter: 'all',
   notes: [],
   editingNoteId: null,
+  economicEvents: [],
+  eventsHighOnly: false,
+  eventsCountry: 'all',
+  eventsWeekStart: null,
 };
 
 // =============================================================================
@@ -184,6 +202,8 @@ async function handleLogin(email, password) {
 
   // Connect WebSocket & refresh UI
   initWebSocket();
+  await loadWatchlist();
+  if (state.activeTab === 'market') fetchLiveTickers();
   if (state.activeTab === 'chart') loadCandleHistory();
   if (state.activeTab === 'subscriptions') loadSubscriptionsTab();
   if (state.activeTab === 'events') loadEconomicEvents();
@@ -227,6 +247,18 @@ async function logout() {
   setTokens('', '');
   state.user = null;
   state.subscription = null;
+
+  // Reset watchlist to default on logout
+  state.watchlist = [...state.defaultWatchlist];
+  state.watchlistIsDefault = true;
+  renderWatchlistMeta();
+  renderMarketGrid();
+
+  // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
+  state.chartLayoutLoaded = false;
+  state.loadedDrawingsSymbol = null;
+  clearTimeout(state.saveDrawingsTimer);
+  clearTimeout(state.saveLayoutTimer);
 
   closeWebSocket();
   renderUserNav();
@@ -301,10 +333,11 @@ function switchTab(tabId) {
 
   // Trigger tab-specific loaders & sync WebSocket subscriptions
   if (tabId === 'market') {
-    syncSubscriptionsForActiveTab();
-    fetchLiveTickers();
+    loadWatchlist().then(() => {
+      syncSubscriptionsForActiveTab();
+      fetchLiveTickers();
+    });
   } else if (tabId === 'chart') {
-    initChartIfNeeded();
     loadCandleHistory();
   } else if (tabId === 'subscriptions') {
     syncSubscriptionsForActiveTab();
@@ -341,22 +374,156 @@ async function loadSupportedSymbols() {
 
 function populateSymbolSelectors() {
   const select = document.getElementById('chart-symbol-select');
-  if (!select) return;
+  if (select) {
+    select.innerHTML = state.symbols.map(s => {
+      const selected = s === state.selectedSymbol ? 'selected' : '';
+      return `<option value="${s}" ${selected}>${s}</option>`;
+    }).join('');
+  }
 
-  select.innerHTML = state.symbols.map(s => {
-    const selected = s === state.selectedSymbol ? 'selected' : '';
-    return `<option value="${s}" ${selected}>${s}</option>`;
-  }).join('');
+  const datalist = document.getElementById('watchlist-symbol-options');
+  if (datalist) {
+    datalist.innerHTML = state.symbols.map(s => `<option value="${escapeHtml(s)}"></option>`).join('');
+  }
 
+  renderWatchlistMeta();
+}
+
+function getActiveWatchlistSymbols() {
+  const list = Array.isArray(state.watchlist) && state.watchlist.length > 0
+    ? state.watchlist
+    : state.defaultWatchlist;
+  return list.slice(0, 50);
+}
+
+function renderWatchlistMeta() {
+  const list = getActiveWatchlistSymbols();
   const countElem = document.getElementById('active-symbols-count');
   if (countElem) {
-    countElem.textContent = `Tracking ${state.symbols.length} Symbols`;
+    countElem.textContent = `Tracking ${list.length} Symbol${list.length === 1 ? '' : 's'}`;
+  }
+
+  const badgeElem = document.getElementById('watchlist-mode-badge');
+  if (badgeElem) {
+    if (state.user && !state.watchlistIsDefault) {
+      badgeElem.textContent = 'Custom Watchlist';
+      badgeElem.className = 'badge badge-success';
+    } else {
+      badgeElem.textContent = 'Default Watchlist';
+      badgeElem.className = 'badge badge-neutral';
+    }
+  }
+
+  const resetBtn = document.getElementById('watchlist-reset-btn');
+  if (resetBtn) {
+    resetBtn.style.display = (state.user && !state.watchlistIsDefault) ? 'inline-flex' : 'none';
   }
 }
 
-async function fetchLiveTickers() {
+async function loadWatchlist() {
+  if (!state.token) {
+    state.watchlist = [...state.defaultWatchlist];
+    state.watchlistIsDefault = true;
+    renderWatchlistMeta();
+    return;
+  }
+
   try {
-    const res = await apiCall(`/api/v1/data/tickers?symbols=${state.symbols.slice(0, 12).join(',')}`);
+    const res = await apiCall('/api/v1/watchlist');
+    if (Array.isArray(res?.symbols) && res.symbols.length > 0) {
+      state.watchlist = res.symbols;
+      state.watchlistIsDefault = Boolean(res.is_default);
+    } else {
+      state.watchlist = [...state.defaultWatchlist];
+      state.watchlistIsDefault = true;
+    }
+  } catch (err) {
+    console.warn('Could not load watchlist, using defaults:', err.message);
+    state.watchlist = [...state.defaultWatchlist];
+    state.watchlistIsDefault = true;
+  }
+
+  renderWatchlistMeta();
+  syncSubscriptionsForActiveTab();
+}
+
+async function saveWatchlist(symbols) {
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to save your watchlist.', 'info');
+    return;
+  }
+
+  try {
+    const res = await apiCall('/api/v1/watchlist', {
+      method: 'PUT',
+      body: JSON.stringify({ symbols }),
+    });
+    state.watchlist = Array.isArray(res?.symbols) && res.symbols.length > 0
+      ? res.symbols
+      : [...state.defaultWatchlist];
+    state.watchlistIsDefault = Boolean(res?.is_default);
+    renderWatchlistMeta();
+    syncSubscriptionsForActiveTab();
+    renderMarketGrid();
+    fetchLiveTickers();
+  } catch (err) {
+    showToast(err.message || 'Failed to save watchlist', 'error');
+  }
+}
+
+async function handleAddWatchlistSymbol(event) {
+  event.preventDefault();
+  const input = document.getElementById('watchlist-add-input');
+  if (!input) return;
+
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to customize your watchlist.', 'info');
+    return;
+  }
+
+  const symbol = input.value.trim().toUpperCase();
+  if (!symbol) return;
+
+  const current = getActiveWatchlistSymbols();
+  if (current.includes(symbol)) {
+    showToast(`${symbol} is already in your watchlist.`, 'info');
+    input.value = '';
+    return;
+  }
+
+  input.value = '';
+  await saveWatchlist([...current, symbol]);
+  showToast(`Added ${symbol} to your watchlist.`, 'success');
+}
+
+async function removeFromWatchlist(symbol) {
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to customize your watchlist.', 'info');
+    return;
+  }
+
+  const next = getActiveWatchlistSymbols().filter(s => s !== symbol);
+  await saveWatchlist(next);
+  if (next.length === 0) {
+    showToast('Watchlist emptied — restored default watchlist.', 'info');
+  } else {
+    showToast(`Removed ${symbol} from your watchlist.`, 'info');
+  }
+}
+
+async function resetWatchlistToDefault() {
+  if (!state.token) return;
+  await saveWatchlist([]);
+  showToast('Reset to default watchlist.', 'info');
+}
+
+async function fetchLiveTickers() {
+  const symbolsToFetch = getActiveWatchlistSymbols();
+  try {
+    const res = await apiCall(`/api/v1/data/tickers?symbols=${symbolsToFetch.join(',')}`);
     if (res && res.tickers) {
       Object.entries(res.tickers).forEach(([sym, candle]) => {
         if (candle) {
@@ -423,7 +590,7 @@ function renderMarketGrid() {
   const grid = document.getElementById('market-grid');
   if (!grid) return;
 
-  const symbolsToRender = state.symbols.slice(0, 12);
+  const symbolsToRender = getActiveWatchlistSymbols();
 
   grid.innerHTML = symbolsToRender.map(sym => {
     const ticker = state.tickers[sym];
@@ -442,17 +609,21 @@ function renderMarketGrid() {
     const changeClass = isPositive ? 'change-positive' : 'change-negative';
     const changeSign = isPositive ? '+' : '';
     const formattedPrice = close > 0 ? formatPrice(close) : '--';
+    const safeSym = escapeHtml(sym);
 
     return `
-      <div id="ticker-card-${sym}" class="ticker-card" onclick="openDeepDiveChart('${sym}')">
+      <div id="ticker-card-${safeSym}" class="ticker-card" onclick="openDeepDiveChart('${safeSym}')">
         <div class="ticker-card-header">
           <div class="ticker-symbol-group">
-            <span class="ticker-symbol">${sym}</span>
+            <span class="ticker-symbol">${safeSym}</span>
             <span class="ticker-exchange">BINANCE</span>
           </div>
-          <span class="ticker-badge ${changeClass}">
-            ${changeSign}${changePercent.toFixed(2)}%
-          </span>
+          <div class="ticker-header-actions">
+            <span class="ticker-badge ${changeClass}">
+              ${changeSign}${changePercent.toFixed(2)}%
+            </span>
+            <button type="button" class="ticker-remove-btn" title="Remove from watchlist" aria-label="Remove ${safeSym}" onclick="event.stopPropagation(); removeFromWatchlist('${safeSym}')">×</button>
+          </div>
         </div>
 
         <div class="ticker-price-row">
@@ -557,13 +728,16 @@ const safarVelaProvider = {
       if (isCurrentMarket && loader) loader.style.display = 'none';
 
       const rawCandles = Array.isArray(res?.candles) ? [...res.candles] : [];
+      const liveTime = !range.to && res?.live_candle
+        ? Number(res.live_candle.open_time || res.live_candle.openTime || res.live_candle.t)
+        : 0;
       if (res?.live_candle && !range.to) {
         rawCandles.push(res.live_candle);
       }
 
       const bars = rawCandles
         .map(normalizeCandleBar)
-        .filter(b => Number.isFinite(b.time) && b.time > 0)
+        .filter(b => Number.isFinite(b.time) && b.time > 0 && (!liveTime || b.time <= liveTime))
         .sort((a, b) => a.time - b.time);
 
       // Deduplicate by open time (ascending)
@@ -639,31 +813,45 @@ function initChartIfNeeded() {
   }
 
   const velaTheme = {
-    background: '#0f141f',
-    textColor: '#94a3b8',
-    gridColor: 'rgba(255, 255, 255, 0.05)',
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-    upColor: '#10b981',
-    downColor: '#f43f5e',
+    background: '#0b0e14',
+    textColor: '#cbd5e1',
+    gridColor: 'rgba(148, 163, 184, 0.08)',
+    borderColor: 'rgba(148, 163, 184, 0.16)',
+    upColor: '#26a69a',
+    downColor: '#ef5350',
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
   };
 
   state.chart = new VelaCtor(container, {
     symbol: `safar:${state.selectedSymbol}`,
     timeframe: API_TF_TO_VELA[state.selectedTimeframe] || '15',
-    bars: state.selectedCountback,
+    bars: Math.max(state.selectedCountback, 200),
     live: true,
     theme: velaTheme,
-    upColor: '#10b981',
-    downColor: '#f43f5e',
+    upColor: '#26a69a',
+    downColor: '#ef5350',
     priceStyle: 'candles',
+    volume: true,
     currentPriceLine: true,
+    nativeBackend: 'auto',
+    glow: 0.25,
+    animations: {
+      zoom: true,
+      pan: true,
+      autoscale: true,
+      liveBar: true,
+      intro: { style: 'settle', duration: 400 },
+    },
+    drawings: { toolbar: true },
   });
 
   if (!state.velaProviderRegistered && state.chart.data && typeof state.chart.data.registerProvider === 'function') {
     state.chart.data.registerProvider('safar', safarVelaProvider);
     state.velaProviderRegistered = true;
   }
+
+  // Persist user drawings & layout changes to backend (cross-device sync)
+  bindChartPersistenceListeners(state.chart);
 
   // Responsive chart resize listener
   window.addEventListener('resize', () => {
@@ -673,12 +861,259 @@ function initChartIfNeeded() {
   });
 }
 
+// =============================================================================
+// 6b. CHART DRAWINGS & LAYOUT PERSISTENCE (CROSS-DEVICE SYNC)
+// =============================================================================
+const CHART_LAYOUT_KEY = '__layout__';
+
+function bindChartPersistenceListeners(chart) {
+  if (!chart || typeof chart.on !== 'function') return;
+
+  const drawingEvents = [
+    'drawing:created',
+    'drawing:edited',
+    'drawing:removed',
+    'drawing:history',
+    'drawing:groups',
+  ];
+  for (const evt of drawingEvents) {
+    chart.on(evt, () => {
+      if (state.isRestoringChartState) return;
+      scheduleSaveChartDrawings(state.selectedSymbol);
+    });
+  }
+
+  chart.on('drawing:replaced', (payload) => {
+    if (state.isRestoringChartState) return;
+    if (payload && payload.cause === 'load') return;
+    scheduleSaveChartDrawings(state.selectedSymbol);
+  });
+
+  if (chart.renderer && typeof chart.renderer.onConfigChanged === 'function') {
+    chart.renderer.onConfigChanged(() => {
+      if (state.isRestoringChartState) return;
+      scheduleSaveChartLayout();
+    });
+  }
+}
+
+function sendWSRaw(payload) {
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    state.ws.send(JSON.stringify(payload));
+    return true;
+  } catch (err) {
+    console.warn('Failed to send WS payload:', err);
+    return false;
+  }
+}
+
+function scheduleSaveChartDrawings(symbol) {
+  if (!state.token || !state.chart || !state.chart.drawings) return;
+  const targetSymbol = String(symbol || state.selectedSymbol || '').toUpperCase();
+  if (!targetSymbol) return;
+
+  clearTimeout(state.saveDrawingsTimer);
+  state.saveDrawingsTimer = setTimeout(() => {
+    saveChartDrawingsNow(targetSymbol);
+  }, 150);
+}
+
+async function saveChartDrawingsNow(symbol) {
+  if (!state.token || !state.chart || !state.chart.drawings) return;
+  const targetSymbol = String(symbol || state.selectedSymbol || '').toUpperCase();
+  if (!targetSymbol) return;
+
+  const drawingsDoc = state.chart.drawings.toJSON();
+  // Primary path: send over WebSocket
+  const sent = sendWSRaw({
+    action: 'save_chart_state',
+    symbol: targetSymbol,
+    timeframe: state.selectedTimeframe,
+    drawings: drawingsDoc,
+    layout: {},
+  });
+  if (sent) return;
+
+  // Fallback: REST PUT if WebSocket isn't open
+  try {
+    await apiCall('/api/v1/chart-state', {
+      method: 'PUT',
+      body: JSON.stringify({
+        symbol: targetSymbol,
+        timeframe: state.selectedTimeframe,
+        drawings: drawingsDoc,
+        layout: {},
+      }),
+    });
+  } catch (err) {
+    console.warn('Could not save chart drawings:', err.message);
+  }
+}
+
+function scheduleSaveChartLayout() {
+  if (!state.token || !state.chart) return;
+  clearTimeout(state.saveLayoutTimer);
+  state.saveLayoutTimer = setTimeout(() => {
+    saveChartLayoutNow();
+  }, 300);
+}
+
+async function saveChartLayoutNow() {
+  if (!state.token) return;
+  const rendererConfig = state.chart && state.chart.renderer && typeof state.chart.renderer.getConfig === 'function'
+    ? state.chart.renderer.getConfig()
+    : null;
+  const layoutObj = {
+    selectedSymbol: state.selectedSymbol,
+    selectedTimeframe: state.selectedTimeframe,
+    selectedCountback: state.selectedCountback,
+    renderer: rendererConfig,
+  };
+
+  // Primary path: send over WebSocket
+  const sent = sendWSRaw({
+    action: 'save_chart_state',
+    symbol: CHART_LAYOUT_KEY,
+    timeframe: state.selectedTimeframe,
+    drawings: { version: 1, drawings: [] },
+    layout: layoutObj,
+  });
+  if (sent) return;
+
+  // Fallback: REST PUT if WebSocket isn't open
+  try {
+    await apiCall('/api/v1/chart-state', {
+      method: 'PUT',
+      body: JSON.stringify({
+        symbol: CHART_LAYOUT_KEY,
+        timeframe: state.selectedTimeframe,
+        drawings: { version: 1, drawings: [] },
+        layout: layoutObj,
+      }),
+    });
+  } catch (err) {
+    console.warn('Could not save chart layout:', err.message);
+  }
+}
+
+function applyChartLayoutPayload(res) {
+  const layout = res && res.layout ? res.layout : null;
+  if (!layout || typeof layout !== 'object') return;
+
+  if (layout.selectedSymbol && typeof layout.selectedSymbol === 'string') {
+    state.selectedSymbol = layout.selectedSymbol.toUpperCase();
+    const select = document.getElementById('chart-symbol-select');
+    if (select) select.value = state.selectedSymbol;
+  }
+
+  if (layout.selectedTimeframe && typeof layout.selectedTimeframe === 'string') {
+    state.selectedTimeframe = layout.selectedTimeframe;
+    document.querySelectorAll('#timeframe-selector .tf-btn').forEach(b => {
+      if (b.dataset.tf === state.selectedTimeframe) b.classList.add('active');
+      else b.classList.remove('active');
+    });
+  }
+
+  if (layout.selectedCountback && Number(layout.selectedCountback) > 0) {
+    state.selectedCountback = Number(layout.selectedCountback);
+    const cbSelect = document.getElementById('chart-countback');
+    if (cbSelect) cbSelect.value = String(state.selectedCountback);
+  }
+
+  if (layout.renderer && state.chart && state.chart.renderer && typeof state.chart.renderer.applyConfig === 'function') {
+    state.isRestoringChartState = true;
+    try {
+      state.chart.renderer.applyConfig(layout.renderer);
+    } finally {
+      state.isRestoringChartState = false;
+    }
+  }
+}
+
+function applyChartDrawingsPayload(res) {
+  if (!state.chart || !state.chart.drawings || !res || !res.symbol) return;
+  const targetSymbol = String(res.symbol).toUpperCase();
+  if (targetSymbol !== state.selectedSymbol) return;
+
+  const doc = res.drawings && Array.isArray(res.drawings.drawings)
+    ? res.drawings
+    : { version: 1, drawings: [] };
+
+  state.isRestoringChartState = true;
+  try {
+    state.chart.drawings.fromJSON(doc);
+    state.loadedDrawingsSymbol = targetSymbol;
+  } finally {
+    state.isRestoringChartState = false;
+  }
+}
+
+async function loadGlobalChartLayout() {
+  if (!state.token || state.chartLayoutLoaded) return;
+  state.chartLayoutLoaded = true;
+
+  // Ask over WebSocket if connected; otherwise use REST so initial load works immediately
+  if (sendWSRaw({ action: 'get_chart_state', symbol: CHART_LAYOUT_KEY })) {
+    return;
+  }
+
+  try {
+    const res = await apiCall(`/api/v1/chart-state?symbol=${encodeURIComponent(CHART_LAYOUT_KEY)}`);
+    applyChartLayoutPayload(res);
+  } catch (err) {
+    console.warn('Could not load saved chart layout:', err.message);
+  }
+}
+
+async function loadChartDrawingsForSymbol(symbol) {
+  if (!state.token || !state.chart || !state.chart.drawings) return;
+  const targetSymbol = String(symbol || state.selectedSymbol || '').toUpperCase();
+  if (!targetSymbol) return;
+
+  // Primary path: request over WebSocket
+  if (sendWSRaw({ action: 'get_chart_state', symbol: targetSymbol })) {
+    return;
+  }
+
+  // Fallback: REST GET if WebSocket isn't open yet
+  try {
+    const res = await apiCall(`/api/v1/chart-state?symbol=${encodeURIComponent(targetSymbol)}`);
+    applyChartDrawingsPayload(res);
+  } catch (err) {
+    console.warn('Could not load saved chart drawings:', err.message);
+  }
+}
+
+async function flushPendingChartSaves() {
+  if (state.saveDrawingsTimer) {
+    clearTimeout(state.saveDrawingsTimer);
+    state.saveDrawingsTimer = null;
+    await saveChartDrawingsNow(state.loadedDrawingsSymbol || state.selectedSymbol);
+  }
+  if (state.saveLayoutTimer) {
+    clearTimeout(state.saveLayoutTimer);
+    state.saveLayoutTimer = null;
+    await saveChartLayoutNow();
+  }
+}
+
 async function loadCandleHistory() {
+  if (state.token && !state.chartLayoutLoaded) {
+    await loadGlobalChartLayout();
+  }
+
   const existed = Boolean(state.chart);
   initChartIfNeeded();
   syncSubscriptionsForActiveTab();
 
   if (!state.chart) return;
+
+  // Apply saved renderer layout once the chart instance exists
+  if (state.token && existed === false) {
+    state.chartLayoutLoaded = false;
+    await loadGlobalChartLayout();
+  }
 
   const symbol = state.selectedSymbol;
   const tf = state.selectedTimeframe;
@@ -700,8 +1135,13 @@ async function loadCandleHistory() {
     } else if (typeof state.chart.ready === 'function') {
       await state.chart.ready();
     }
-    if (loadId === state.chartLoadId && typeof state.chart.resize === 'function') {
-      state.chart.resize();
+    if (loadId === state.chartLoadId) {
+      if (typeof state.chart.resize === 'function') {
+        state.chart.resize();
+      }
+      if (state.token && state.loadedDrawingsSymbol !== symbol) {
+        await loadChartDrawingsForSymbol(symbol);
+      }
     }
   } catch (err) {
     console.error('Vela chart market load error:', err);
@@ -768,8 +1208,11 @@ function updatePriceDisplay(price, timestamp) {
   }
 }
 
-function onSymbolChange(newSymbol) {
+async function onSymbolChange(newSymbol) {
+  await flushPendingChartSaves();
   state.selectedSymbol = newSymbol;
+  state.loadedDrawingsSymbol = null;
+  scheduleSaveChartLayout();
   loadCandleHistory();
 }
 
@@ -779,11 +1222,13 @@ function setTimeframe(tf) {
     if (b.dataset.tf === tf) b.classList.add('active');
     else b.classList.remove('active');
   });
+  scheduleSaveChartLayout();
   loadCandleHistory();
 }
 
 function setCountback(val) {
   state.selectedCountback = parseInt(val, 10) || 100;
+  scheduleSaveChartLayout();
   loadCandleHistory();
 }
 
@@ -958,6 +1403,18 @@ async function cancelSubscription() {
     updatePaywallBanner();
     renderUserNav();
     loadSubscriptionsTab();
+    // Reset watchlist to default on logout
+  state.watchlist = [...state.defaultWatchlist];
+  state.watchlistIsDefault = true;
+  renderWatchlistMeta();
+  renderMarketGrid();
+
+  // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
+    state.chartLayoutLoaded = false;
+    state.loadedDrawingsSymbol = null;
+    clearTimeout(state.saveDrawingsTimer);
+    clearTimeout(state.saveLayoutTimer);
+
     closeWebSocket();
   } catch (err) {
     showToast(err.message || 'Failed to cancel subscription', 'error');
@@ -965,60 +1422,274 @@ async function cancelSubscription() {
 }
 
 // =============================================================================
-// 8. TAB 4: FOREX FACTORY ECONOMIC CALENDAR
+// 8. TAB 4: ECONOMIC CALENDAR (TRADINGVIEW-STYLE)
 // =============================================================================
-async function loadEconomicEvents() {
-  const tbody = document.getElementById('events-table-body');
-  if (!tbody) return;
+const COUNTRY_META = {
+  US: { flag: '🇺🇸', name: 'United States' },
+  EU: { flag: '🇪🇺', name: 'Euro Area' },
+  GB: { flag: '🇬🇧', name: 'United Kingdom' },
+  JP: { flag: '🇯🇵', name: 'Japan' },
+  CN: { flag: '🇨🇳', name: 'Mainland China' },
+  AU: { flag: '🇦🇺', name: 'Australia' },
+  CA: { flag: '🇨🇦', name: 'Canada' },
+  DE: { flag: '🇩🇪', name: 'Germany' },
+  FR: { flag: '🇫🇷', name: 'France' },
+  IT: { flag: '🇮🇹', name: 'Italy' },
+  BR: { flag: '🇧🇷', name: 'Brazil' },
+  AR: { flag: '🇦🇷', name: 'Argentina' },
+  IN: { flag: '🇮🇳', name: 'India' },
+  ID: { flag: '🇮🇩', name: 'Indonesia' },
+  KR: { flag: '🇰🇷', name: 'South Korea' },
+  MX: { flag: '🇲🇽', name: 'Mexico' },
+  RU: { flag: '🇷🇺', name: 'Russia' },
+  SA: { flag: '🇸🇦', name: 'Saudi Arabia' },
+  ZA: { flag: '🇿🇦', name: 'South Africa' },
+  TR: { flag: '🇹🇷', name: 'Turkey' },
+  USD: { flag: '🇺🇸', name: 'USD' },
+  EUR: { flag: '🇪🇺', name: 'EUR' },
+  GBP: { flag: '🇬🇧', name: 'GBP' },
+  JPY: { flag: '🇯🇵', name: 'JPY' },
+  AUD: { flag: '🇦🇺', name: 'AUD' },
+  CAD: { flag: '🇨🇦', name: 'CAD' },
+  CHF: { flag: '🇨🇭', name: 'CHF' },
+  NZD: { flag: '🇳🇿', name: 'NZD' },
+};
 
-  tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted">Loading economic calendar events...</td></tr>`;
+function getStartOfWeek(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = d.getDay(); // 0 = Sun, 1 = Mon
+  const diff = day === 0 ? -6 : 1 - day;
+  d.setDate(d.getDate() + diff);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function getLocalTimezoneLabel() {
+  const offsetMin = -new Date().getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMin);
+  const hh = Math.floor(abs / 60);
+  const mm = abs % 60;
+  return mm === 0 ? `UTC${sign}${hh}` : `UTC${sign}${hh}:${String(mm).padStart(2, '0')}`;
+}
+
+function initEventsWeekIfNeeded() {
+  if (!state.eventsWeekStart) {
+    state.eventsWeekStart = getStartOfWeek(new Date());
+  }
+  const tzEl = document.getElementById('events-timezone-pill');
+  if (tzEl) tzEl.textContent = getLocalTimezoneLabel();
+}
+
+function updateEventsDateRangeLabel() {
+  const rangeEl = document.getElementById('events-date-range');
+  if (!rangeEl || !state.eventsWeekStart) return;
+  const start = new Date(state.eventsWeekStart);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 6);
+  const startStr = start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const endStr = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  rangeEl.textContent = `${startStr} — ${endStr}`;
+}
+
+function shiftEventsWeek(delta) {
+  initEventsWeekIfNeeded();
+  const next = new Date(state.eventsWeekStart);
+  next.setDate(next.getDate() + delta * 7);
+  state.eventsWeekStart = next;
+  renderEconomicCalendar();
+}
+
+function goToEventsToday() {
+  state.eventsWeekStart = getStartOfWeek(new Date());
+  renderEconomicCalendar();
+}
+
+function toggleHighImportanceEvents() {
+  state.eventsHighOnly = !state.eventsHighOnly;
+  const btn = document.getElementById('events-high-only-btn');
+  if (btn) btn.classList.toggle('active', state.eventsHighOnly);
+  renderEconomicCalendar();
+}
+
+function setEventsCountryFilter(val) {
+  state.eventsCountry = val || 'all';
+  renderEconomicCalendar();
+}
+
+function populateEventsCountryFilter(events) {
+  const select = document.getElementById('events-country-filter');
+  if (!select) return;
+  const current = state.eventsCountry || 'all';
+  const codes = Array.from(new Set(
+    (events || [])
+      .map(e => String(e.country || e.currency || '').toUpperCase().trim())
+      .filter(Boolean)
+  )).sort();
+
+  select.innerHTML = [
+    `<option value="all"${current === 'all' ? ' selected' : ''}>All Economies</option>`,
+    ...codes.map(code => {
+      const meta = COUNTRY_META[code];
+      const label = meta ? `${meta.flag} ${meta.name}` : code;
+      return `<option value="${escapeHtml(code)}"${current === code ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+    }),
+  ].join('');
+}
+
+function parseEventDate(evt) {
+  if (evt.dateline && Number(evt.dateline) > 0) {
+    return new Date(Number(evt.dateline));
+  }
+  const d = new Date(evt.date);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function renderImpactBars(impactName) {
+  const lower = String(impactName || 'low').toLowerCase();
+  const cls = lower === 'high' ? 'high' : (lower === 'medium' ? 'medium' : 'low');
+  return `<span class="impact-bars ${cls}" title="${escapeHtml(impactName || 'Low')} importance" aria-label="${escapeHtml(impactName || 'Low')} importance"><span></span><span></span><span></span></span>`;
+}
+
+async function loadEconomicEvents() {
+  const container = document.getElementById('events-calendar-body');
+  if (!container) return;
+
+  initEventsWeekIfNeeded();
+  updateEventsDateRangeLabel();
+  container.innerHTML = `<div class="empty-state">Loading economic calendar events...</div>`;
 
   try {
-    const res = await apiCall('/api/v1/data/economic-events?limit=50');
-    const events = res.events || [];
-
-    if (events.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted">No economic events scheduled.</td></tr>`;
-      return;
-    }
-
-    tbody.innerHTML = events.map(evt => {
-      const dateStr = new Date(evt.date).toLocaleString(undefined, {
-        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-      });
-
-      const impactName = evt.impact_name || evt.impact || 'Low';
-      const impactLower = impactName.toLowerCase();
-      let impactBadge = 'badge-neutral';
-      if (impactLower === 'high') impactBadge = 'badge-danger';
-      else if (impactLower === 'medium') impactBadge = 'badge-warning';
-
-      return `
-        <tr>
-          <td class="font-mono">${dateStr}</td>
-          <td><span class="currency-tag">${evt.currency}</span></td>
-          <td class="font-medium">${evt.name}</td>
-          <td><span class="badge ${impactBadge}">${impactName}</span></td>
-          <td class="font-mono text-bold">${evt.actual || '--'}</td>
-          <td class="font-mono text-muted">${evt.forecast || '--'}</td>
-          <td class="font-mono text-dim">${evt.previous || '--'}</td>
-        </tr>
-      `;
-    }).join('');
+    const res = await apiCall('/api/v1/data/economic-events?limit=200');
+    state.economicEvents = Array.isArray(res?.events) ? res.events : [];
+    populateEventsCountryFilter(state.economicEvents);
+    renderEconomicCalendar();
   } catch (err) {
+    state.economicEvents = [];
+    const countBadge = document.getElementById('events-count-badge');
+    if (countBadge) countBadge.textContent = '0 events';
+
     if (err.status === 403 || err.status === 401) {
-      tbody.innerHTML = `
-        <tr>
-          <td colspan="7" class="text-center text-muted">
-            <span class="text-red">Subscription Required:</span> Economic calendar data is restricted to active subscribers.
-            <button class="btn btn-xs btn-primary ml-2" onclick="switchTab('subscriptions')">Upgrade Plan</button>
-          </td>
-        </tr>
+      container.innerHTML = `
+        <div class="empty-state">
+          <span class="text-red">Subscription Required:</span> Economic calendar data is restricted to active subscribers.
+          <button class="btn btn-xs btn-primary ml-2" onclick="switchTab('subscriptions')">Upgrade Plan</button>
+        </div>
       `;
     } else {
-      tbody.innerHTML = `<tr><td colspan="7" class="text-center text-red">Failed to load events: ${err.message}</td></tr>`;
+      container.innerHTML = `<div class="empty-state text-red">Failed to load events: ${escapeHtml(err.message)}</div>`;
     }
   }
+}
+
+function renderEconomicCalendar() {
+  const container = document.getElementById('events-calendar-body');
+  const countBadge = document.getElementById('events-count-badge');
+  if (!container) return;
+
+  initEventsWeekIfNeeded();
+  updateEventsDateRangeLabel();
+
+  const weekStart = state.eventsWeekStart;
+  const weekEnd = new Date(weekStart);
+  weekEnd.setDate(weekEnd.getDate() + 7);
+
+  let filtered = (state.economicEvents || []).map(evt => ({
+    evt,
+    dateObj: parseEventDate(evt),
+  })).filter(item => item.dateObj !== null);
+
+  if (state.eventsHighOnly) {
+    filtered = filtered.filter(item => String(item.evt.impact_name || item.evt.impact || '').toLowerCase() === 'high');
+  }
+
+  if (state.eventsCountry && state.eventsCountry !== 'all') {
+    const target = state.eventsCountry.toUpperCase();
+    filtered = filtered.filter(item => {
+      const c1 = String(item.evt.country || '').toUpperCase();
+      const c2 = String(item.evt.currency || '').toUpperCase();
+      return c1 === target || c2 === target;
+    });
+  }
+
+  // Filter to selected week if any events fall inside it; otherwise show empty notice with navigation hint
+  const inWeek = filtered.filter(item => item.dateObj >= weekStart && item.dateObj < weekEnd);
+  inWeek.sort((a, b) => a.dateObj.getTime() - b.dateObj.getTime());
+
+  if (countBadge) {
+    countBadge.textContent = `${inWeek.length} event${inWeek.length === 1 ? '' : 's'}`;
+  }
+
+  if (inWeek.length === 0) {
+    const extraHint = filtered.length > 0
+      ? ' Try switching weeks with ‹ / › or turning off filters.'
+      : '';
+    container.innerHTML = `<div class="empty-state">No economic events match this view.${extraHint}</div>`;
+    return;
+  }
+
+  // Group by local YYYY-MM-DD
+  const groups = new Map();
+  for (const item of inWeek) {
+    const d = item.dateObj;
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!groups.has(key)) {
+      groups.set(key, { dateObj: d, items: [] });
+    }
+    groups.get(key).items.push(item);
+  }
+
+  container.innerHTML = Array.from(groups.values()).map(group => {
+    const dayHeading = group.dateObj.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+    });
+
+    const rowsHtml = group.items.map(({ evt, dateObj }) => {
+      const timeStr = dateObj.toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      const countryCode = String(evt.country || evt.currency || '').toUpperCase();
+      const meta = COUNTRY_META[countryCode] || COUNTRY_META[String(evt.currency || '').toUpperCase()];
+      const flag = meta ? meta.flag : '🌐';
+      const label = meta ? meta.name : (countryCode || '--');
+      const impactName = evt.impact_name || evt.impact || 'Low';
+      const safeUrl = (evt.url && /^https?:\/\//i.test(evt.url)) ? evt.url : '';
+      const titleHtml = safeUrl
+        ? `<a class="cal-event-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(evt.name)}</a>`
+        : `<span class="cal-event-title">${escapeHtml(evt.name)}</span>`;
+
+      return `
+        <div class="cal-event-row">
+          <div class="cal-col-time font-mono">${timeStr}</div>
+          <div class="cal-col-country">
+            <span class="cal-flag" aria-hidden="true">${flag}</span>
+            <span class="cal-country-name">${escapeHtml(label)}</span>
+          </div>
+          <div class="cal-col-impact">${renderImpactBars(impactName)}</div>
+          <div class="cal-col-title">${titleHtml}</div>
+          <div class="cal-col-num font-mono cal-actual">${escapeHtml(evt.actual || '')}</div>
+          <div class="cal-col-num font-mono text-muted">${escapeHtml(evt.forecast || '')}</div>
+          <div class="cal-col-num font-mono text-dim">${escapeHtml(evt.previous || '')}</div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="cal-day-block">
+        <div class="cal-day-header">
+          <div class="cal-day-title">${escapeHtml(dayHeading)}</div>
+          <div class="cal-col-num cal-head-label">Actual</div>
+          <div class="cal-col-num cal-head-label">Forecast</div>
+          <div class="cal-col-num cal-head-label">Prior</div>
+        </div>
+        <div class="cal-day-rows">${rowsHtml}</div>
+      </div>
+    `;
+  }).join('');
 }
 
 // =============================================================================
@@ -1467,6 +2138,18 @@ function clearAlerts() {
 // =============================================================================
 function initWebSocket() {
   if (!state.token || !hasActiveSubscription()) {
+    // Reset watchlist to default on logout
+  state.watchlist = [...state.defaultWatchlist];
+  state.watchlistIsDefault = true;
+  renderWatchlistMeta();
+  renderMarketGrid();
+
+  // Clear cached chart state flags on logout so next user gets their own saved layout/drawings
+    state.chartLayoutLoaded = false;
+    state.loadedDrawingsSymbol = null;
+    clearTimeout(state.saveDrawingsTimer);
+    clearTimeout(state.saveLayoutTimer);
+
     closeWebSocket();
     setWSStatus('disconnected', 'Disconnected (Sub Required)');
     return;
@@ -1489,6 +2172,11 @@ function initWebSocket() {
       console.log('WebSocket connected successfully');
       state.wsSubscribedTopics.clear();
       syncSubscriptionsForActiveTab();
+      // If user is already viewing the chart when WS connects, fetch latest drawings over WS
+      if (state.activeTab === 'chart' && state.chart && state.token) {
+        sendWSRaw({ action: 'get_chart_state', symbol: CHART_LAYOUT_KEY });
+        sendWSRaw({ action: 'get_chart_state', symbol: state.selectedSymbol });
+      }
     };
 
     state.ws.onmessage = (event) => {
@@ -1566,7 +2254,7 @@ function getDesiredTopicsForActiveTab() {
 
   return [
     'alerts',
-    ...state.symbols.slice(0, 10).map(s => `candles:${s}:1m`)
+    ...getActiveWatchlistSymbols().slice(0, 50).map(s => `candles:${s}:1m`)
   ];
 }
 
@@ -1625,6 +2313,15 @@ function handleWSMessage(msg) {
     }
   } else if (msg.type === 'alert') {
     handleIncomingAlert(msg.data || msg);
+  } else if (msg.type === 'chart_state') {
+    const payload = msg.data;
+    if (payload && payload.symbol === CHART_LAYOUT_KEY) {
+      applyChartLayoutPayload(payload);
+    } else if (payload && payload.symbol) {
+      applyChartDrawingsPayload(payload);
+    }
+  } else if (msg.type === 'chart_state_saved') {
+    console.log('Chart state saved via WS:', msg.data?.symbol);
   } else if (msg.type === 'status') {
     console.log('WS Server Status:', msg.message, msg.data);
   }
@@ -1760,8 +2457,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 1. Initialize Authentication & Session
   await initAuth();
 
-  // 2. Load Supported Symbols
+  // 2. Load Supported Symbols & User Watchlist
   await loadSupportedSymbols();
+  await loadWatchlist();
 
   // 3. Load Initial Live Tickers on Market Watch
   await fetchLiveTickers();

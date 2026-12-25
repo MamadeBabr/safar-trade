@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -178,14 +179,80 @@ func main() {
 	authHandler := handler.NewAuthHandler(authService, subService, userRepo)
 	subHandler := handler.NewSubscriptionHandler(subService)
 	dataHandler := handler.NewDataHandler(tfRepo, economicEventRepo, trendingStore)
+	chartStateRepo := repository.NewChartStateRepository(dbPool)
+	chartStateHandler := handler.NewChartStateHandler(chartStateRepo)
+	watchlistRepo := repository.NewWatchlistRepository(dbPool)
+	watchlistHandler := handler.NewWatchlistHandler(watchlistRepo)
 
 	// WebSocket Real-time Hub & Streaming Handler
 	wsHub := ws.NewHub(logger)
 	go wsHub.Run(ctx)
 	wsHandler := handler.NewWSHandler(wsHub, authService, subService, logger, cfg.CORSOrigin)
 
-	// Wire real-time alert & subscription hooks
+	// Wire real-time alert, chart state persistence & subscription hooks
 	ffIngester.SetAlertNotifier(wsHub.BroadcastAlert)
+	wsHub.SetChartStateHandlers(
+		func(ctx context.Context, userID int64, symbol string) (any, error) {
+			st, err := chartStateRepo.Get(ctx, userID, symbol)
+			if err != nil {
+				if errors.Is(err, repository.ErrNotFound) {
+					return model.ChartStateResponse{
+						Symbol:    symbol,
+						Timeframe: "15m",
+						Drawings:  json.RawMessage(`{"version":1,"drawings":[]}`),
+						Layout:    json.RawMessage(`{}`),
+					}, nil
+				}
+				return nil, err
+			}
+			drawings := st.Drawings
+			if len(drawings) == 0 {
+				drawings = json.RawMessage(`{"version":1,"drawings":[]}`)
+			}
+			layout := st.Layout
+			if len(layout) == 0 {
+				layout = json.RawMessage(`{}`)
+			}
+			return model.ChartStateResponse{
+				Symbol:    st.Symbol,
+				Timeframe: st.Timeframe,
+				Drawings:  drawings,
+				Layout:    layout,
+				UpdatedAt: &st.UpdatedAt,
+			}, nil
+		},
+		func(ctx context.Context, userID int64, symbol, timeframe string, drawings, layout json.RawMessage) (any, error) {
+			if len(drawings) == 0 {
+				drawings = json.RawMessage(`{"version":1,"drawings":[]}`)
+			}
+			if !json.Valid(drawings) {
+				return nil, errors.New("invalid drawings JSON")
+			}
+			if len(layout) == 0 {
+				layout = json.RawMessage(`{}`)
+			}
+			if !json.Valid(layout) {
+				return nil, errors.New("invalid layout JSON")
+			}
+			saved, err := chartStateRepo.Upsert(ctx, &model.ChartState{
+				UserID:    userID,
+				Symbol:    symbol,
+				Timeframe: timeframe,
+				Drawings:  drawings,
+				Layout:    layout,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return model.ChartStateResponse{
+				Symbol:    saved.Symbol,
+				Timeframe: saved.Timeframe,
+				Drawings:  saved.Drawings,
+				Layout:    saved.Layout,
+				UpdatedAt: &saved.UpdatedAt,
+			}, nil
+		},
+	)
 	subHandler.SetOnCancel(func(userID int64) {
 		wsHub.DisconnectUser(userID, "subscription canceled")
 	})
@@ -225,6 +292,8 @@ func main() {
 	authHandler.RegisterRoutes(api, humaAuthMW)
 	subHandler.RegisterRoutes(api, humaAuthMW)
 	dataHandler.RegisterRoutes(api, humaSubMW)
+	chartStateHandler.RegisterRoutes(api, humaAuthMW)
+	watchlistHandler.RegisterRoutes(api, humaAuthMW)
 
 	// Serve Static Frontend UI from ./public
 	fileServer := http.FileServer(http.Dir("./public"))

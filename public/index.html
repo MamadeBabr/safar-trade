@@ -84,10 +84,27 @@
             <p class="panel-desc">Streaming live candlestick tick prices directly from Binance WebSocket streams.</p>
           </div>
           <div class="market-controls">
+            <span id="watchlist-mode-badge" class="badge badge-neutral">Default Watchlist</span>
             <span class="live-count" id="active-symbols-count">Tracking 10 Symbols</span>
             <button class="btn btn-outline btn-sm" onclick="fetchLiveTickers()">🔄 Refresh</button>
           </div>
         </div>
+
+        <form class="watchlist-bar" onsubmit="handleAddWatchlistSymbol(event)">
+          <div class="watchlist-add-group">
+            <input
+              type="text"
+              id="watchlist-add-input"
+              class="form-control watchlist-input"
+              list="watchlist-symbol-options"
+              placeholder="Add symbol to watchlist (e.g. BTCUSDT, PEPEUSDT)"
+              autocomplete="off"
+            >
+            <datalist id="watchlist-symbol-options"></datalist>
+            <button type="submit" class="btn btn-primary btn-sm">+ Add to Watchlist</button>
+          </div>
+          <button type="button" id="watchlist-reset-btn" class="btn btn-outline btn-sm" style="display: none;" onclick="resetWatchlistToDefault()">Reset Default</button>
+        </form>
 
         <!-- Ticker Cards Grid -->
         <div id="market-grid" class="market-grid">
@@ -191,31 +208,43 @@
 
       <!-- TAB 4: Economic Calendar -->
       <section id="view-events" class="view-panel">
-        <div class="panel-header">
+        <div class="panel-header cal-page-header">
           <div>
-            <h1 class="panel-title">ForexFactory Economic Calendar</h1>
-            <p class="panel-desc">Macroeconomic calendar events affecting global crypto and forex liquidity.</p>
+            <h1 class="panel-title">Economic Calendar</h1>
+            <p class="panel-desc">Macroeconomic events from major economies affecting crypto and forex liquidity.</p>
           </div>
-          <button class="btn btn-outline btn-sm" onclick="loadEconomicEvents()">🔄 Refresh Events</button>
+          <div class="cal-header-actions">
+            <span id="events-count-badge" class="badge badge-neutral">0 events</span>
+            <button class="btn btn-outline btn-sm" onclick="loadEconomicEvents()">🔄 Refresh</button>
+          </div>
         </div>
 
-        <div class="table-container">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Date & Time</th>
-                <th>Currency</th>
-                <th>Event</th>
-                <th>Impact</th>
-                <th>Actual</th>
-                <th>Forecast</th>
-                <th>Previous</th>
-              </tr>
-            </thead>
-            <tbody id="events-table-body">
-              <tr><td colspan="7" class="text-center text-muted">Loading events...</td></tr>
-            </tbody>
-          </table>
+        <div class="cal-toolbar">
+          <div class="cal-nav-group">
+            <button type="button" class="btn btn-outline btn-sm" onclick="goToEventsToday()">Today</button>
+            <div class="cal-week-arrows">
+              <button type="button" class="cal-arrow-btn" onclick="shiftEventsWeek(-1)" title="Previous week" aria-label="Previous week">‹</button>
+              <button type="button" class="cal-arrow-btn" onclick="shiftEventsWeek(1)" title="Next week" aria-label="Next week">›</button>
+            </div>
+            <span id="events-date-range" class="cal-date-range">--</span>
+          </div>
+
+          <div class="cal-filters-group">
+            <button type="button" id="events-high-only-btn" class="cal-filter-btn" onclick="toggleHighImportanceEvents()" title="Show only high importance events">
+              <span class="impact-bars high" aria-hidden="true"><span></span><span></span><span></span></span>
+              <span>High Importance Only</span>
+            </button>
+
+            <select id="events-country-filter" class="select-dropdown-sm cal-country-select" onchange="setEventsCountryFilter(this.value)">
+              <option value="all">All Economies</option>
+            </select>
+
+            <span id="events-timezone-pill" class="cal-tz-pill">UTC</span>
+          </div>
+        </div>
+
+        <div id="events-calendar-body" class="cal-days-container">
+          <div class="empty-state">Loading economic calendar events...</div>
         </div>
       </section>
 

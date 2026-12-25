@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -148,27 +147,7 @@ func main() {
 	}
 	fmt.Println("  [OK] Active 365-day VIP subscription seeded for safar@gmail.com")
 
-	// 5. Seed Sample Timeframe Candles (for BTCUSDT in candles_1m and candles_15m)
-	now := time.Now().Truncate(time.Minute)
-	for i := 20; i >= 0; i-- {
-		t := now.Add(-time.Duration(i) * time.Minute).UnixMilli()
-		_, _ = pool.Exec(ctx, `
-			INSERT INTO candles_1m (symbol, o, h, l, c, v, t)
-			VALUES ('BTCUSDT', '65000.00', '65200.00', '64950.00', '65150.00', '125.5', $1)
-			ON CONFLICT (symbol, t) DO NOTHING;
-		`, t)
-	}
-	for i := 10; i >= 0; i-- {
-		t := now.Add(-time.Duration(i*15) * time.Minute).UnixMilli()
-		_, _ = pool.Exec(ctx, `
-			INSERT INTO candles_15m (symbol, o, h, l, c, v, t)
-			VALUES ('BTCUSDT', '64800.00', '65350.00', '64750.00', '65280.00', '520.4', $1)
-			ON CONFLICT (symbol, t) DO NOTHING;
-		`, t)
-	}
-	fmt.Println("  [OK] Sample BTCUSDT candles seeded (1m & 15m)")
-
-	// 6. Seed Sample Economic Events
+	// 5. Seed Sample Economic Events
 	_, _ = pool.Exec(ctx, `
 		INSERT INTO economic_events (id, name, country, currency, impact_name, actual, previous, forecast, date, url, time_label, dateline)
 		VALUES 

@@ -57,11 +57,12 @@ func (ing *ingester) SetAlertNotifier(fn func(level, title, message string, meta
 func (ing *ingester) Ingest(ctx context.Context) (*model.IngestionResult, error) {
 	start := time.Now()
 
-	today := time.Now().Format("2006-01-02")
-	nextWeek := time.Now().AddDate(0, 0, 7).Format("2006-01-02")
+	nowUTC := time.Now().UTC()
+	fromDate := nowUTC.AddDate(0, 0, -5).Format("2006-01-02")
+	toDate := nowUTC.AddDate(0, 0, 2).Format("2006-01-02")
 
-	// 1. Fetch live economic calendar data from Forex Factory using TLS fingerprint client
-	days, err := ing.client.FetchDays(ctx, today, nextWeek)
+	// 1. Fetch live economic calendar data from TradingView using TLS fingerprint client
+	days, err := ing.client.FetchDays(ctx, fromDate, toDate)
 	if err != nil {
 		return nil, fmt.Errorf("ingestion fetch failed: %w", err)
 	}
