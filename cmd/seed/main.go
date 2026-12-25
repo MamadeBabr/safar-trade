@@ -60,7 +60,7 @@ func main() {
 	}
 
 	// 3. Seed Users
-	var proUserID, freeUserID int64
+	var proUserID, freeUserID, adminUserID int64
 
 	// User with active subscription: pro@example.com
 	err = pool.QueryRow(ctx, `
@@ -85,15 +85,38 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to seed free user: %v", err)
 	}
-	fmt.Printf("  [OK] Users seeded (Password: %s)\n", password)
-	fmt.Printf("       - pro@example.com  (ID: %d, Has Active Subscription)\n", proUserID)
-	fmt.Printf("       - free@example.com (ID: %d, No Subscription)\n", freeUserID)
+
+	// Admin user with full access: safar@gmail.com (password: 1234)
+	safarPassword := "1234"
+	hashedSafarPassword, err := bcrypt.GenerateFromPassword([]byte(safarPassword), bcrypt.DefaultCost)
+	if err != nil {
+		log.Fatalf("failed to hash safar admin password: %v", err)
+	}
+	err = pool.QueryRow(ctx, `
+		INSERT INTO users (email, name, password_hash, role, is_active, created_at, updated_at)
+		VALUES ('safar@gmail.com', 'Safar Admin', $1, 'admin', true, NOW(), NOW())
+		ON CONFLICT (email) DO UPDATE 
+		SET password_hash = EXCLUDED.password_hash, name = EXCLUDED.name, role = 'admin', is_active = true
+		RETURNING id;
+	`, string(hashedSafarPassword)).Scan(&adminUserID)
+	if err != nil {
+		log.Fatalf("failed to seed safar admin user: %v", err)
+	}
+
+	fmt.Printf("  [OK] Users seeded\n")
+	fmt.Printf("       - pro@example.com  (ID: %d, Password: %s, Has Active Pro Subscription)\n", proUserID, password)
+	fmt.Printf("       - free@example.com (ID: %d, Password: %s, No Subscription)\n", freeUserID, password)
+	fmt.Printf("       - safar@gmail.com  (ID: %d, Password: %s, Role: admin, Active VIP Subscription)\n", adminUserID, safarPassword)
 
 	// 4. Seed Active Subscription for pro@example.com (Pro package)
-	var proPackageID int64
+	var proPackageID, vipPackageID int64
 	err = pool.QueryRow(ctx, `SELECT id FROM packages WHERE name = 'Pro'`).Scan(&proPackageID)
 	if err != nil {
 		log.Fatalf("failed to find Pro package: %v", err)
+	}
+	err = pool.QueryRow(ctx, `SELECT id FROM packages WHERE name = 'VIP'`).Scan(&vipPackageID)
+	if err != nil {
+		log.Fatalf("failed to find VIP package: %v", err)
 	}
 
 	_, err = pool.Exec(ctx, `UPDATE subscriptions SET status = 'canceled' WHERE user_id = $1`, proUserID)
@@ -109,6 +132,21 @@ func main() {
 		log.Fatalf("failed to seed subscription: %v", err)
 	}
 	fmt.Println("  [OK] Active 30-day Pro subscription seeded for pro@example.com")
+
+	// Seed active 365-day VIP subscription for safar@gmail.com
+	_, err = pool.Exec(ctx, `UPDATE subscriptions SET status = 'canceled' WHERE user_id = $1`, adminUserID)
+	if err != nil {
+		log.Fatalf("failed to cancel previous safar admin subscriptions: %v", err)
+	}
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO subscriptions (user_id, package_id, status, starts_at, expires_at, created_at, updated_at)
+		VALUES ($1, $2, 'active', NOW(), NOW() + INTERVAL '365 days', NOW(), NOW())
+	`, adminUserID, vipPackageID)
+	if err != nil {
+		log.Fatalf("failed to seed safar admin subscription: %v", err)
+	}
+	fmt.Println("  [OK] Active 365-day VIP subscription seeded for safar@gmail.com")
 
 	// 5. Seed Sample Timeframe Candles (for BTCUSDT in candles_1m and candles_15m)
 	now := time.Now().Truncate(time.Minute)

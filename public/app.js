@@ -24,13 +24,13 @@ const state = {
   selectedTimeframe: '15m',
   selectedCountback: 100,
 
-  // Charting (Lightweight Charts)
+  // Charting (Vela Charts - self-hosted)
   chart: null,
-  candleSeries: null,
-  chartCandles: [],        // Current array of OHLC bars
+  velaProviderRegistered: false,
+  velaLiveSub: null,       // { symbol, timeframe, fn }
+  chartCandles: [],        // Current array of OHLCV bars
   isChartLoading: false,
   chartLoadId: 0,
-  pendingLiveCandle: null,
 
   // WebSocket & Polling
   ws: null,
@@ -180,7 +180,7 @@ async function handleLogin(email, password) {
   renderUserNav();
   updatePaywallBanner();
   closeAuthModal();
-  showToast(`Welcome back, ${res.user.full_name || res.user.email}!`, 'success');
+  showToast(`Welcome back, ${res.user.name || res.user.email}!`, 'success');
 
   // Connect WebSocket & refresh UI
   initWebSocket();
@@ -194,7 +194,7 @@ async function handleLogin(email, password) {
 async function handleRegister(email, password, fullName) {
   const res = await apiCall('/api/v1/auth/register', {
     method: 'POST',
-    body: JSON.stringify({ email, password, full_name: fullName })
+    body: JSON.stringify({ email, password, name: fullName })
   });
 
   setTokens(res.access_token, res.refresh_token);
@@ -249,9 +249,9 @@ function renderUserNav() {
 
     container.innerHTML = `
       <div class="user-badge-group">
-        <div class="user-avatar">${(state.user.full_name || state.user.email)[0].toUpperCase()}</div>
+        <div class="user-avatar">${(state.user.name || state.user.email)[0].toUpperCase()}</div>
         <div class="user-info-text">
-          <span class="user-name">${state.user.full_name || state.user.email}</span>
+          <span class="user-name">${state.user.name || state.user.email}</span>
           <span class="user-sub-badge ${subClass}">${subLabel}</span>
         </div>
         <button class="btn btn-xs btn-outline" onclick="logout()" title="Logout">Sign Out</button>
@@ -462,11 +462,11 @@ function renderMarketGrid() {
 
         <div class="ticker-meta-grid">
           <div class="meta-item">
-            <span class="meta-label">24h High</span>
+            <span class="meta-label">High (1m)</span>
             <span class="meta-val">${high > 0 ? formatPrice(high) : '--'}</span>
           </div>
           <div class="meta-item">
-            <span class="meta-label">24h Low</span>
+            <span class="meta-label">Low (1m)</span>
             <span class="meta-val">${low > 0 ? formatPrice(low) : '--'}</span>
           </div>
           <div class="meta-item">
@@ -491,166 +491,224 @@ function openDeepDiveChart(symbol) {
 }
 
 // =============================================================================
-// 6. TAB 2: IN-DEPTH CANDLESTICK CHART & HISTORICAL DATA
+// 6. TAB 2: IN-DEPTH CANDLESTICK CHART & HISTORICAL DATA (VELA CHARTS)
 // =============================================================================
+const VELA_TF_TO_API = {
+  '1': '1m', '1m': '1m',
+  '5': '5m', '5m': '5m',
+  '15': '15m', '15m': '15m',
+  '30': '30m', '30m': '30m',
+  '60': '60m', '1h': '60m',
+  '240': '240m', '4h': '240m',
+  'D': '1d', '1D': '1d', '1d': '1d',
+  'W': '1w', '1W': '1w', '1w': '1w',
+  'M': '1M', '1M': '1M',
+};
+
+const API_TF_TO_VELA = {
+  '1m': '1',
+  '5m': '5',
+  '15m': '15',
+  '30m': '30',
+  '60m': '60',
+  '1h': '60',
+  '240m': '240',
+  '4h': '240',
+  '1d': 'D',
+  '1w': 'W',
+  '1M': 'M',
+};
+
+function normalizeCandleBar(c) {
+  const timeMs = Number(c.open_time || c.openTime || c.t);
+  return {
+    time: timeMs,
+    open: parseFloat(c.open || c.o),
+    high: parseFloat(c.high || c.h),
+    low: parseFloat(c.low || c.l),
+    close: parseFloat(c.close || c.c),
+    volume: parseFloat(c.volume || c.v || 0),
+  };
+}
+
+const safarVelaProvider = {
+  async getBars(ticker, timeframe, range = {}) {
+    const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '15m';
+    const symbol = String(ticker || state.selectedSymbol).toUpperCase();
+    const limit = Math.min(Math.max(Number(range.limit || state.selectedCountback || 100), 1), 1000);
+    const loader = document.getElementById('chart-loader');
+    const isCurrentMarket = symbol === state.selectedSymbol && apiTf === state.selectedTimeframe;
+
+    if (isCurrentMarket && loader && !range.to) {
+      loader.style.display = 'flex';
+    }
+
+    let query = `symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(apiTf)}`;
+    if (range.from && range.to) {
+      query += `&from=${Math.floor(range.from)}&to=${Math.floor(range.to)}`;
+    } else if (range.to) {
+      query += `&to=${Math.floor(range.to)}&countback=${limit}`;
+    } else {
+      query += `&countback=${limit}`;
+    }
+
+    try {
+      const res = await apiCall(`/api/v1/data/candles?${query}`);
+      if (isCurrentMarket && loader) loader.style.display = 'none';
+
+      const rawCandles = Array.isArray(res?.candles) ? [...res.candles] : [];
+      if (res?.live_candle && !range.to) {
+        rawCandles.push(res.live_candle);
+      }
+
+      const bars = rawCandles
+        .map(normalizeCandleBar)
+        .filter(b => Number.isFinite(b.time) && b.time > 0)
+        .sort((a, b) => a.time - b.time);
+
+      // Deduplicate by open time (ascending)
+      const uniqueBars = [];
+      for (const bar of bars) {
+        if (uniqueBars.length === 0 || uniqueBars[uniqueBars.length - 1].time !== bar.time) {
+          uniqueBars.push(bar);
+        } else {
+          uniqueBars[uniqueBars.length - 1] = bar;
+        }
+      }
+
+      if (isCurrentMarket && !range.to) {
+        state.chartCandles = rawCandles;
+        renderCandlesTable(rawCandles);
+        if (uniqueBars.length > 0) {
+          const latest = uniqueBars[uniqueBars.length - 1];
+          updatePriceDisplay(latest.close, latest.time);
+        }
+      }
+
+      return uniqueBars;
+    } catch (err) {
+      if (isCurrentMarket && loader) loader.style.display = 'none';
+      console.error('Failed to load candle history:', err);
+
+      if (err.status === 403 || err.status === 401) {
+        showToast('Candlestick historical data is restricted to active subscribers.', 'warning');
+        updatePaywallBanner();
+      } else {
+        showToast(err.message || 'Failed to fetch candles', 'error');
+      }
+      return [];
+    }
+  },
+
+  async listSymbols() {
+    return state.symbols.map(s => ({
+      ticker: s,
+      description: s,
+      type: 'crypto',
+      prefix: 'SAFAR',
+    }));
+  },
+
+  subscribe(ticker, timeframe, onBar) {
+    const symbol = String(ticker || state.selectedSymbol).toUpperCase();
+    const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '15m';
+    state.velaLiveSub = { symbol, timeframe: apiTf, fn: onBar };
+    syncSubscriptionsForActiveTab();
+    return () => {
+      if (
+        state.velaLiveSub &&
+        state.velaLiveSub.symbol === symbol &&
+        state.velaLiveSub.timeframe === apiTf &&
+        state.velaLiveSub.fn === onBar
+      ) {
+        state.velaLiveSub = null;
+      }
+    };
+  },
+};
+
 function initChartIfNeeded() {
   const container = document.getElementById('candlestick-chart-container');
   if (!container || state.chart) return;
 
-  if (typeof LightweightCharts === 'undefined') {
-    console.error('LightweightCharts library not loaded');
+  const VelaCtor = window.Vela && (window.Vela.Vela || window.Vela.default);
+  if (typeof VelaCtor !== 'function') {
+    console.error('Vela Charts library not loaded from /vendor/vela.global.min.js');
+    showToast('Chart library failed to load.', 'error');
     return;
   }
 
-  state.chart = LightweightCharts.createChart(container, {
-    width: container.clientWidth || 800,
-    height: 480,
-    layout: {
-      background: { color: '#0f141f' },
-      textColor: '#94a3b8',
-      fontSize: 12,
-      fontFamily: "'JetBrains Mono', monospace",
-    },
-    grid: {
-      vertLines: { color: 'rgba(255, 255, 255, 0.05)' },
-      horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
-    },
-    crosshair: {
-      mode: LightweightCharts.CrosshairMode.Normal,
-      vertLine: {
-        width: 1,
-        color: '#6366f1',
-        style: LightweightCharts.LineStyle.Dashed,
-      },
-      horzLine: {
-        width: 1,
-        color: '#6366f1',
-        style: LightweightCharts.LineStyle.Dashed,
-      },
-    },
-    rightPriceScale: {
-      borderColor: 'rgba(255, 255, 255, 0.1)',
-      autoScale: true,
-    },
-    timeScale: {
-      borderColor: 'rgba(255, 255, 255, 0.1)',
-      timeVisible: true,
-      secondsVisible: false,
-    },
-  });
-
-  state.candleSeries = state.chart.addCandlestickSeries({
+  const velaTheme = {
+    background: '#0f141f',
+    textColor: '#94a3b8',
+    gridColor: 'rgba(255, 255, 255, 0.05)',
+    borderColor: 'rgba(255, 255, 255, 0.1)',
     upColor: '#10b981',
     downColor: '#f43f5e',
-    borderVisible: false,
-    wickUpColor: '#10b981',
-    wickDownColor: '#f43f5e',
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+  };
+
+  state.chart = new VelaCtor(container, {
+    symbol: `safar:${state.selectedSymbol}`,
+    timeframe: API_TF_TO_VELA[state.selectedTimeframe] || '15',
+    bars: state.selectedCountback,
+    live: true,
+    theme: velaTheme,
+    upColor: '#10b981',
+    downColor: '#f43f5e',
+    priceStyle: 'candles',
+    currentPriceLine: true,
   });
+
+  if (!state.velaProviderRegistered && state.chart.data && typeof state.chart.data.registerProvider === 'function') {
+    state.chart.data.registerProvider('safar', safarVelaProvider);
+    state.velaProviderRegistered = true;
+  }
 
   // Responsive chart resize listener
   window.addEventListener('resize', () => {
-    if (state.chart && container) {
-      state.chart.applyOptions({ width: container.clientWidth });
+    if (state.chart && typeof state.chart.resize === 'function') {
+      state.chart.resize();
     }
   });
 }
 
 async function loadCandleHistory() {
+  const existed = Boolean(state.chart);
   initChartIfNeeded();
+  syncSubscriptionsForActiveTab();
 
-  const loader = document.getElementById('chart-loader');
-  if (loader) loader.style.display = 'flex';
+  if (!state.chart) return;
 
   const symbol = state.selectedSymbol;
   const tf = state.selectedTimeframe;
   const countback = state.selectedCountback;
+  const velaTf = API_TF_TO_VELA[tf] || '15';
   const loadId = ++state.chartLoadId;
 
   state.isChartLoading = true;
-  state.pendingLiveCandle = null;
-
-  // Sync WS subscriptions immediately in parallel with historical candle fetch:
-  // unsubscribes from non-chart streams and subscribes to alerts + current symbol/timeframe.
-  syncSubscriptionsForActiveTab();
+  const loader = document.getElementById('chart-loader');
+  if (loader) loader.style.display = 'flex';
 
   try {
-    const res = await apiCall(`/api/v1/data/candles?symbol=${symbol}&timeframe=${tf}&countback=${countback}`);
-    if (loadId !== state.chartLoadId) return;
-
-    state.isChartLoading = false;
-    if (loader) loader.style.display = 'none';
-
-    const candles = res.candles || [];
-    if (res.live_candle) {
-      candles.push(res.live_candle);
+    if (existed && typeof state.chart.setMarket === 'function') {
+      await state.chart.setMarket({
+        symbol: `safar:${symbol}`,
+        timeframe: velaTf,
+        bars: countback,
+      });
+    } else if (typeof state.chart.ready === 'function') {
+      await state.chart.ready();
     }
-
-    state.chartCandles = candles;
-
-    // Transform for TradingView Lightweight Charts
-    // Timestamp must be in seconds (Unix timestamp) and sorted ascending
-    const seriesData = candles.map(c => {
-      const timeMs = c.open_time || c.openTime || c.t;
-      return {
-        time: Math.floor(timeMs / 1000),
-        open: parseFloat(c.open || c.o),
-        high: parseFloat(c.high || c.h),
-        low: parseFloat(c.low || c.l),
-        close: parseFloat(c.close || c.c),
-      };
-    }).sort((a, b) => a.time - b.time);
-
-    // Filter duplicate timestamps if any
-    const uniqueSeriesData = [];
-    const seenTimes = new Set();
-    for (const bar of seriesData) {
-      if (!seenTimes.has(bar.time)) {
-        seenTimes.add(bar.time);
-        uniqueSeriesData.push(bar);
-      }
+    if (loadId === state.chartLoadId && typeof state.chart.resize === 'function') {
+      state.chart.resize();
     }
-
-    if (state.candleSeries) {
-      state.candleSeries.setData(uniqueSeriesData);
-      if (uniqueSeriesData.length > 0) {
-        state.chart.timeScale().fitContent();
-
-        // Update current price display in toolbar
-        const latestBar = uniqueSeriesData[uniqueSeriesData.length - 1];
-        updatePriceDisplay(latestBar.close, latestBar.time * 1000);
-      }
-
-      // Apply any live WS candle that arrived while history was loading
-      if (
-        state.pendingLiveCandle &&
-        state.pendingLiveCandle.symbol === symbol &&
-        state.pendingLiveCandle.timeframe === tf
-      ) {
-        const lastTime = uniqueSeriesData.length > 0
-          ? uniqueSeriesData[uniqueSeriesData.length - 1].time
-          : 0;
-        if (state.pendingLiveCandle.bar.time >= lastTime) {
-          state.candleSeries.update(state.pendingLiveCandle.bar);
-          updatePriceDisplay(state.pendingLiveCandle.bar.close, state.pendingLiveCandle.timeMs);
-        }
-      }
-      state.pendingLiveCandle = null;
-    }
-
-    renderCandlesTable(candles);
-
   } catch (err) {
-    if (loadId !== state.chartLoadId) return;
-    state.isChartLoading = false;
-    state.pendingLiveCandle = null;
-    if (loader) loader.style.display = 'none';
-    console.error('Failed to load candle history:', err);
-
-    if (err.status === 403 || err.status === 401) {
-      showToast('Candlestick historical data is restricted to active subscribers.', 'warning');
-      updatePaywallBanner();
-    } else {
-      showToast(err.message || 'Failed to fetch candles', 'error');
+    console.error('Vela chart market load error:', err);
+  } finally {
+    if (loadId === state.chartLoadId) {
+      state.isChartLoading = false;
+      if (loader) loader.style.display = 'none';
     }
   }
 }
@@ -712,17 +770,15 @@ function updatePriceDisplay(price, timestamp) {
 
 function onSymbolChange(newSymbol) {
   state.selectedSymbol = newSymbol;
-  if (state.candleSeries) state.candleSeries.setData([]);
   loadCandleHistory();
 }
 
 function setTimeframe(tf) {
   state.selectedTimeframe = tf;
-  document.querySelectorAll('.tf-btn').forEach(b => {
+  document.querySelectorAll('#timeframe-selector .tf-btn').forEach(b => {
     if (b.dataset.tf === tf) b.classList.add('active');
     else b.classList.remove('active');
   });
-  if (state.candleSeries) state.candleSeries.setData([]);
   loadCandleHistory();
 }
 
@@ -763,7 +819,7 @@ async function renderCurrentSubscription() {
 
     const expiresDate = sub.expires_at ? new Date(sub.expires_at).toLocaleDateString() : 'N/A';
     const startsDate = sub.starts_at ? new Date(sub.starts_at).toLocaleDateString() : 'N/A';
-    const pkgName = sub.package ? sub.package.name : 'Subscription';
+    const pkgName = sub.package_name || 'Subscription';
 
     container.innerHTML = `
       <div class="active-sub-banner">
@@ -784,12 +840,12 @@ async function renderCurrentSubscription() {
             <span class="sub-detail-val">${startsDate}</span>
           </div>
           <div>
-            <span class="sub-detail-label">Next Renewal / Expiry:</span>
+            <span class="sub-detail-label">Expiry:</span>
             <span class="sub-detail-val">${expiresDate}</span>
           </div>
           <div>
-            <span class="sub-detail-label">Auto-Renew:</span>
-            <span class="sub-detail-val">${sub.auto_renew ? 'Enabled' : 'Disabled'}</span>
+            <span class="sub-detail-label">Access:</span>
+            <span class="sub-detail-val">${sub.is_active ? 'Enabled' : 'Inactive'}</span>
           </div>
         </div>
       </div>
@@ -823,7 +879,11 @@ async function renderPackagesList() {
 
     container.innerHTML = packages.map(pkg => {
       const isCurrent = state.subscription && state.subscription.package_id === pkg.id && state.subscription.status === 'active';
-      const features = Array.isArray(pkg.features) ? pkg.features : [];
+      const priceDollars = ((pkg.price_cents ?? 0) / 100).toFixed(2);
+      const durationDays = pkg.duration_days || 30;
+      const features = Array.isArray(pkg.features) && pkg.features.length > 0
+        ? pkg.features
+        : [`${durationDays}-day access`, pkg.is_active ? 'Available now' : 'Currently unavailable'];
 
       return `
         <div class="package-card ${isCurrent ? 'package-card-active' : ''}">
@@ -833,8 +893,8 @@ async function renderPackagesList() {
           
           <div class="package-pricing">
             <span class="price-currency">$</span>
-            <span class="price-number">${parseFloat(pkg.price).toFixed(0)}</span>
-            <span class="price-period">/ ${pkg.billing_period || 'month'}</span>
+            <span class="price-number">${priceDollars}</span>
+            <span class="price-period">/ ${durationDays} days</span>
           </div>
 
           <ul class="package-features">
@@ -869,9 +929,7 @@ async function subscribeToPackage(packageId) {
     const res = await apiCall('/api/v1/subscriptions', {
       method: 'POST',
       body: JSON.stringify({
-        package_id: packageId,
-        payment_method: 'card',
-        auto_renew: true
+        package_id: packageId
       })
     });
 
@@ -1382,7 +1440,7 @@ function renderAlertsList() {
     else if (level === 'warning') badgeClass = 'badge-warning';
 
     return `
-      <div class="alert-card alert-${level}">
+      <div class="alert-card ${level}">
         <div class="alert-card-header">
           <div class="alert-title-wrap">
             <span class="badge ${badgeClass}">${level.toUpperCase()}</span>
@@ -1550,24 +1608,18 @@ function handleWSMessage(msg) {
     // Update ticker card in Market Watch
     updateTickerData(sym, candle, true);
 
-    // If candle belongs to the currently active chart symbol & timeframe, update chart bar in real-time!
-    if (sym === state.selectedSymbol && state.candleSeries) {
-      // Direct match on timeframe
-      if (tf === state.selectedTimeframe) {
-        const timeMs = candle.t || candle.open_time || candle.openTime;
-        const bar = {
-          time: Math.floor(timeMs / 1000),
-          open: parseFloat(candle.o || candle.open),
-          high: parseFloat(candle.h || candle.high),
-          low: parseFloat(candle.l || candle.low),
-          close: parseFloat(candle.c || candle.close),
-        };
-
-        if (state.isChartLoading) {
-          state.pendingLiveCandle = { bar, timeMs, symbol: sym, timeframe: tf };
-        } else {
-          state.candleSeries.update(bar);
-          updatePriceDisplay(bar.close, timeMs);
+    // If candle belongs to the currently active chart symbol & timeframe, push to Vela in real-time!
+    if (sym === state.selectedSymbol && tf === state.selectedTimeframe) {
+      const bar = normalizeCandleBar(candle);
+      if (Number.isFinite(bar.time) && bar.time > 0) {
+        updatePriceDisplay(bar.close, bar.time);
+        if (
+          state.velaLiveSub &&
+          state.velaLiveSub.symbol === sym &&
+          state.velaLiveSub.timeframe === tf &&
+          typeof state.velaLiveSub.fn === 'function'
+        ) {
+          state.velaLiveSub.fn(bar);
         }
       }
     }
@@ -1714,7 +1766,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 3. Load Initial Live Tickers on Market Watch
   await fetchLiveTickers();
 
-  // 4. Polling fallback for live tickers every 4 seconds (great when WS is not connected)
+  // 4. Polling fallback for live tickers every 10 seconds (great when WS is not connected)
   state.tickerPollTimer = setInterval(() => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
       fetchLiveTickers();
