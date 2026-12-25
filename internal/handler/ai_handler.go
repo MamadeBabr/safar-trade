@@ -399,6 +399,13 @@ func (h *AIHandler) callGeminiInteractions(ctx context.Context, prompt string) (
 
 func extractGeminiText(raw []byte) string {
 	var parsed struct {
+		Steps []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"steps"`
 		OutputText string `json:"output_text"`
 		Outputs    []struct {
 			Type string `json:"type"`
@@ -420,6 +427,22 @@ func extractGeminiText(raw []byte) string {
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return ""
+	}
+	for _, s := range parsed.Steps {
+		if s.Type == "model_output" {
+			for _, c := range s.Content {
+				if strings.TrimSpace(c.Text) != "" {
+					return c.Text
+				}
+			}
+		}
+	}
+	for _, s := range parsed.Steps {
+		for _, c := range s.Content {
+			if strings.TrimSpace(c.Text) != "" {
+				return c.Text
+			}
+		}
 	}
 	if strings.TrimSpace(parsed.OutputText) != "" {
 		return parsed.OutputText

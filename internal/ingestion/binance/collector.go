@@ -107,8 +107,15 @@ func (c *Collector) Start(ctx context.Context) error {
 		}
 	}
 
+	suffixedFutures := make([]string, 0, len(futuresSymbols))
+	for _, s := range futuresSymbols {
+		if trimmed := strings.ToUpper(strings.TrimSpace(s)); trimmed != "" {
+			suffixedFutures = append(suffixedFutures, trimmed+c.cfg.FuturesSymbolSuffix)
+		}
+	}
+
 	c.mu.Lock()
-	c.activeSymbols = mergeAndSortSymbols(spotSymbols, futuresSymbols)
+	c.activeSymbols = mergeAndSortSymbols(spotSymbols, suffixedFutures)
 	c.mu.Unlock()
 
 	// 2. Initialize WebSocket streams

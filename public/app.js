@@ -680,14 +680,25 @@ function toggleChartSidePane(pane) {
   const paneEl = document.getElementById('chart-side-pane');
   const wlView = document.getElementById('side-pane-watchlist');
   const evView = document.getElementById('side-pane-events');
+  const notesView = document.getElementById('side-pane-notes');
+  const aiView = document.getElementById('side-pane-ai');
   const wlBtn = document.getElementById('rail-btn-watchlist');
   const evBtn = document.getElementById('rail-btn-events');
+  const notesBtn = document.getElementById('rail-btn-notes');
+  const aiBtn = document.getElementById('rail-btn-ai');
 
-  if (paneEl) paneEl.classList.toggle('open', target !== null);
+  if (paneEl) {
+    paneEl.classList.toggle('open', target !== null);
+    paneEl.classList.toggle('wide-ai', target === 'ai');
+  }
   if (wlView) wlView.classList.toggle('active', target === 'watchlist');
   if (evView) evView.classList.toggle('active', target === 'events');
+  if (notesView) notesView.classList.toggle('active', target === 'notes');
+  if (aiView) aiView.classList.toggle('active', target === 'ai');
   if (wlBtn) wlBtn.classList.toggle('active', target === 'watchlist');
   if (evBtn) evBtn.classList.toggle('active', target === 'events');
+  if (notesBtn) notesBtn.classList.toggle('active', target === 'notes');
+  if (aiBtn) aiBtn.classList.toggle('active', target === 'ai');
 
   if (target === 'watchlist') {
     renderSideWatchlist();
@@ -697,7 +708,13 @@ function toggleChartSidePane(pane) {
     } else {
       renderSideEconomicEvents();
     }
+  } else if (target === 'notes') {
+    renderSideNotes();
+    if (state.token && (!state.notes || state.notes.length === 0)) {
+      loadNotes();
+    }
   }
+  syncSubscriptionsForActiveTab();
 
   requestAnimationFrame(() => {
     if (state.chart && typeof state.chart.resize === 'function') {
@@ -1616,6 +1633,100 @@ function updatePriceDisplay(price, timestamp) {
   }
 }
 
+let symbolSearchMatches = [];
+let symbolSearchRenderedCount = 0;
+const SYMBOL_SEARCH_PAGE_SIZE = 40;
+
+function renderSymbolSearchItemHtml(sym) {
+  const isFutures = sym.endsWith('_FUTURES');
+  const pill = isFutures
+    ? `<span class="symbol-market-pill futures">FUTURES</span>`
+    : `<span class="symbol-market-pill spot">SPOT</span>`;
+  const activeCls = sym === state.selectedSymbol ? 'active' : '';
+  const safeSym = escapeHtml(sym);
+  return `<div class="symbol-search-item ${activeCls}" onclick="selectSearchedSymbol('${safeSym}')"><span>${safeSym}</span>${pill}</div>`;
+}
+
+function appendSymbolSearchPage() {
+  const resultsEl = document.getElementById('chart-symbol-search-results');
+  if (!resultsEl || symbolSearchRenderedCount >= symbolSearchMatches.length) return;
+
+  const nextBatch = symbolSearchMatches.slice(
+    symbolSearchRenderedCount,
+    symbolSearchRenderedCount + SYMBOL_SEARCH_PAGE_SIZE
+  );
+  if (nextBatch.length === 0) return;
+
+  resultsEl.insertAdjacentHTML('beforeend', nextBatch.map(renderSymbolSearchItemHtml).join(''));
+  symbolSearchRenderedCount += nextBatch.length;
+}
+
+function renderSymbolSearchResults(rawQuery) {
+  const resultsEl = document.getElementById('chart-symbol-search-results');
+  if (!resultsEl) return;
+
+  const q = String(rawQuery || '').trim().toUpperCase();
+  symbolSearchMatches = (state.symbols || []).filter(s => !q || s.toUpperCase().includes(q));
+  symbolSearchRenderedCount = 0;
+  resultsEl.innerHTML = '';
+  resultsEl.scrollTop = 0;
+
+  if (symbolSearchMatches.length === 0) {
+    resultsEl.innerHTML = `<div class="side-empty" style="padding:0.75rem;">No symbols found</div>`;
+    resultsEl.style.display = 'block';
+    return;
+  }
+
+  appendSymbolSearchPage();
+  resultsEl.style.display = 'block';
+
+  if (!resultsEl.dataset.scrollBound) {
+    resultsEl.dataset.scrollBound = '1';
+    resultsEl.addEventListener('scroll', () => {
+      if (resultsEl.scrollTop + resultsEl.clientHeight >= resultsEl.scrollHeight - 24) {
+        appendSymbolSearchPage();
+      }
+    });
+  }
+}
+
+function selectSearchedSymbol(symbol) {
+  const input = document.getElementById('chart-symbol-search');
+  const resultsEl = document.getElementById('chart-symbol-search-results');
+  if (input) input.value = '';
+  if (resultsEl) resultsEl.style.display = 'none';
+  onSymbolChange(symbol);
+}
+
+function handleSymbolSearchKeydown(event) {
+  if (event.key === 'Escape') {
+    const resultsEl = document.getElementById('chart-symbol-search-results');
+    if (resultsEl) resultsEl.style.display = 'none';
+    event.target.blur();
+    return;
+  }
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const q = event.target.value.trim().toUpperCase();
+    if (!q) return;
+    const exact = (state.symbols || []).find(s => s.toUpperCase() === q);
+    const first = exact || (state.symbols || []).find(s => s.toUpperCase().includes(q));
+    if (first) {
+      selectSearchedSymbol(first);
+    } else {
+      showToast(`Symbol "${q}" not found.`, 'warning');
+    }
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const wrap = event.target.closest && event.target.closest('.chart-symbol-search-wrap');
+  if (!wrap) {
+    const resultsEl = document.getElementById('chart-symbol-search-results');
+    if (resultsEl) resultsEl.style.display = 'none';
+  }
+});
+
 async function onSymbolChange(newSymbol) {
   await flushPendingChartSaves();
   state.selectedSymbol = newSymbol;
@@ -1623,6 +1734,7 @@ async function onSymbolChange(newSymbol) {
   if (select) select.value = newSymbol;
   state.loadedDrawingsSymbol = null;
   renderSideWatchlist();
+  renderSideNotes();
   scheduleSaveChartLayout();
   loadCandleHistory();
 }
@@ -2282,9 +2394,97 @@ async function loadNotes() {
   }
 }
 
+function getActiveTickerTag() {
+  const sym = String(state.selectedSymbol || 'BTCUSDT').toUpperCase();
+  return sym.includes(':') ? sym : `BINANCE:${sym}`;
+}
+
+function noteMatchesSymbol(note, symbol) {
+  const sym = String(symbol || state.selectedSymbol || '').toUpperCase();
+  const cat = String(note?.category || '').trim().toUpperCase();
+  if (!cat || !sym) return false;
+  return cat === sym || cat === `BINANCE:${sym}` || cat.endsWith(`:${sym}`);
+}
+
+function renderSideNotes() {
+  const pill = document.getElementById('side-notes-ticker-pill');
+  const body = document.getElementById('side-notes-body');
+  const tickerTag = getActiveTickerTag();
+  if (pill) pill.textContent = tickerTag;
+  if (!body) return;
+
+  if (!state.token) {
+    body.innerHTML = `<div class="side-empty">Sign in to view and save notes for ${escapeHtml(tickerTag)}.</div>`;
+    return;
+  }
+
+  const matched = (state.notes || []).filter(n => noteMatchesSymbol(n, state.selectedSymbol));
+  if (matched.length === 0) {
+    body.innerHTML = `<div class="side-empty">No notes yet for ${escapeHtml(tickerTag)}.</div>`;
+    return;
+  }
+
+  body.innerHTML = matched.map(note => {
+    const updatedAt = note.updated_at || note.created_at;
+    const dateStr = updatedAt
+      ? new Date(updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '';
+    return `
+      <div class="side-note-card">
+        <div class="side-note-head">
+          <span class="side-note-title">${escapeHtml(note.title || 'Untitled')}</span>
+          <button type="button" class="ticker-remove-btn" title="Delete note" onclick="deleteNote(${note.id})">×</button>
+        </div>
+        <div class="side-note-content">${escapeHtml(note.content || '')}</div>
+        <div class="side-note-meta">
+          <span>${escapeHtml(note.category || tickerTag)}</span>
+          <span>${escapeHtml(dateStr)}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function handleSideNoteSubmit(event) {
+  event.preventDefault();
+  if (!state.token) {
+    openAuthModal('login');
+    showToast('Please sign in to save ticker notes.', 'info');
+    return;
+  }
+
+  const titleEl = document.getElementById('side-note-title');
+  const contentEl = document.getElementById('side-note-content');
+  const btn = document.getElementById('side-note-submit-btn');
+
+  const title = titleEl ? titleEl.value.trim() : '';
+  const content = contentEl ? contentEl.value.trim() : '';
+  const category = getActiveTickerTag();
+  if (!title || !content) return;
+
+  if (btn) btn.disabled = true;
+  try {
+    const created = await apiCall('/api/v1/notes', {
+      method: 'POST',
+      body: JSON.stringify({ title, content, category }),
+    });
+    state.notes.unshift(created);
+    if (titleEl) titleEl.value = '';
+    if (contentEl) contentEl.value = '';
+    renderSideNotes();
+    renderNotesList();
+    showToast(`Saved note for ${category}.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Failed to save note', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function renderNotesList() {
   const listEl = document.getElementById('notes-list');
   const countBadge = document.getElementById('notes-count-badge');
+  renderSideNotes();
   if (!listEl) return;
 
   const notes = state.notes || [];
@@ -2658,10 +2858,16 @@ function sendWSCommand(action, topics) {
 
 function getDesiredTopicsForActiveTab() {
   if (state.activeTab === 'chart') {
-    return [
+    const topics = [
       'alerts',
       `candles:${state.selectedSymbol}:${state.selectedTimeframe}`
     ];
+    if (state.chartSidePane === 'watchlist') {
+      getActiveWatchlistSymbols().slice(0, 50).forEach(s => {
+        topics.push(`candles:${s}:1m`);
+      });
+    }
+    return topics;
   }
 
   return [
@@ -3029,15 +3235,21 @@ function openAICopilotModal() {
     showToast('Please sign in to use AI Copilot.', 'info');
     return;
   }
-  const modal = document.getElementById('ai-copilot-modal');
-  if (modal) modal.style.display = 'flex';
-  const input = document.getElementById('ai-chat-input');
-  if (input) input.focus();
+  if (state.activeTab !== 'chart') {
+    switchTab('chart');
+  }
+  if (state.chartSidePane !== 'ai') {
+    toggleChartSidePane('ai');
+  } else {
+    const input = document.getElementById('ai-chat-input');
+    if (input) input.focus();
+  }
 }
 
 function closeAICopilotModal() {
-  const modal = document.getElementById('ai-copilot-modal');
-  if (modal) modal.style.display = 'none';
+  if (state.chartSidePane === 'ai') {
+    toggleChartSidePane(null);
+  }
 }
 
 function appendAIMessage(role, text, metaText = '') {

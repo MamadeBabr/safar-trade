@@ -128,9 +128,21 @@
                 <!-- Symbols populated by app.js -->
               </select>
             </div>
+            <div class="chart-symbol-search-wrap">
+              <input
+                type="text"
+                id="chart-symbol-search"
+                class="form-control chart-symbol-search-input"
+                placeholder="🔍 Search symbol (e.g. BTC, FUTURES)..."
+                autocomplete="off"
+                onfocus="renderSymbolSearchResults(this.value)"
+                oninput="renderSymbolSearchResults(this.value)"
+                onkeydown="handleSymbolSearchKeydown(event)"
+              >
+              <div id="chart-symbol-search-results" class="symbol-search-results" style="display:none;"></div>
+            </div>
             <div id="chart-price-display" class="chart-price-display">
               <span id="chart-price-val" class="price-val">--</span>
-              <span id="chart-price-time" class="price-time">Live Tick</span>
             </div>
           </div>
 
@@ -219,15 +231,72 @@
                 <div class="side-empty">Click refresh to load events.</div>
               </div>
             </div>
+
+            <!-- Side Pane: AI Copilot -->
+            <div id="side-pane-ai" class="side-pane-view">
+              <div class="side-pane-header">
+                <span class="side-pane-title">✨ AI Copilot</span>
+                <div class="side-pane-actions">
+                  <button type="button" class="side-pill-btn" title="Undo last AI drawing action" onclick="undoLastAIDrawings()">↩ Undo</button>
+                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+
+              <div id="ai-chat-messages" class="ai-chat-messages side-ai-messages">
+                <div class="ai-msg ai-msg-assistant">Ask me to analyze the current chart, add indicators (RSI, MACD, EMA, Bollinger Bands…), mark support/resistance lines, or switch timeframes.</div>
+              </div>
+
+              <form id="ai-chat-form" class="ai-chat-form side-ai-form" onsubmit="handleAIChatSubmit(event)">
+                <textarea
+                  id="ai-chat-input"
+                  class="form-control side-ai-input"
+                  rows="2"
+                  placeholder="Ask AI (Enter to send)..."
+                  required
+                  onkeydown="if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); this.form.requestSubmit(); }"
+                ></textarea>
+                <button type="submit" id="ai-chat-send-btn" class="btn btn-primary btn-sm">Send</button>
+              </form>
+            </div>
+
+            <!-- Side Pane: Ticker Notes -->
+            <div id="side-pane-notes" class="side-pane-view">
+              <div class="side-pane-header">
+                <div style="display:flex; align-items:center; gap:0.45rem; min-width:0;">
+                  <span class="side-pane-title">Notes</span>
+                  <span id="side-notes-ticker-pill" class="side-note-ticker-pill">BINANCE:BTCUSDT</span>
+                </div>
+                <div class="side-pane-actions">
+                  <button type="button" class="side-icon-btn" title="Refresh notes" onclick="loadNotes()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+
+              <form id="side-note-form" class="side-note-form" onsubmit="handleSideNoteSubmit(event)">
+                <input type="text" id="side-note-title" class="form-control side-note-input" placeholder="Note title..." maxlength="255" required>
+                <textarea id="side-note-content" class="form-control side-note-textarea" rows="3" placeholder="Write thesis, levels, or reminders for this ticker..." required></textarea>
+                <button type="submit" id="side-note-submit-btn" class="btn btn-primary btn-xs btn-block">Save Note for Ticker</button>
+              </form>
+
+              <div id="side-notes-body" class="side-pane-scroll">
+                <div class="side-empty">No notes for this ticker yet.</div>
+              </div>
+            </div>
           </aside>
 
           <!-- Vertical Icon Rail -->
           <div class="chart-icon-rail" aria-label="Side panels">
-            <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Toggle Watchlist" onclick="toggleChartSidePane('watchlist')">
+            <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Watchlist" onclick="toggleChartSidePane('watchlist')">
               <span aria-hidden="true">☰</span>
             </button>
-            <button type="button" id="rail-btn-events" class="rail-btn" title="Toggle Economic Events" onclick="toggleChartSidePane('events')">
+            <button type="button" id="rail-btn-events" class="rail-btn" title="Economic Events" onclick="toggleChartSidePane('events')">
               <span aria-hidden="true">📅</span>
+            </button>
+            <button type="button" id="rail-btn-notes" class="rail-btn" title="Ticker Notes" onclick="toggleChartSidePane('notes')">
+              <span aria-hidden="true">📝</span>
+            </button>
+            <button type="button" id="rail-btn-ai" class="rail-btn rail-btn-ai" title="AI Copilot" onclick="toggleChartSidePane('ai')">
+              <span aria-hidden="true">✨</span>
             </button>
           </div>
         </div>
@@ -395,8 +464,8 @@
                 <input type="text" id="note-title-input" class="form-control" placeholder="e.g. BTC Breakout Setup" maxlength="255" required>
               </div>
               <div class="form-group">
-                <label for="note-category-input">Category (Optional)</label>
-                <input type="text" id="note-category-input" class="form-control" placeholder="e.g. Strategy, Macro, BTC" maxlength="50">
+                <label for="note-category-input">Ticker / Category (Optional)</label>
+                <input type="text" id="note-category-input" class="form-control font-mono" list="watchlist-symbol-options" placeholder="e.g. BINANCE:BTCUSDT, BTCUSDT, Strategy" maxlength="50" autocomplete="off">
               </div>
               <div class="form-group">
                 <label for="note-content-input">Content</label>
@@ -525,40 +594,6 @@
           <div id="price-alerts-list" class="price-alerts-list">
             <div class="empty-state">No price alerts yet.</div>
           </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- AI Copilot Modal -->
-    <div id="ai-copilot-modal" class="modal-backdrop" style="display:none;" onclick="if (event.target === this) closeAICopilotModal()">
-      <div class="modal-box ai-modal-box">
-        <div class="modal-header">
-          <div>
-            <h2 class="indicators-modal-title">✨ AI Chart Copilot</h2>
-            <p class="indicators-modal-subtitle">Analyze the active chart, add indicators, or draw key levels.</p>
-          </div>
-          <div style="display:flex; align-items:center; gap:0.5rem;">
-            <button type="button" class="btn btn-xs btn-outline" onclick="undoLastAIDrawings()" title="Undo last AI drawing action">↩ Undo AI</button>
-            <button class="modal-close-btn" onclick="closeAICopilotModal()">✕</button>
-          </div>
-        </div>
-        <div class="modal-body ai-modal-body">
-          <div id="ai-chat-messages" class="ai-chat-messages">
-            <div class="ai-msg ai-msg-assistant">
-              Ask me to analyze the current chart, add indicators (e.g. RSI, MACD, EMA, Bollinger Bands), mark support/resistance lines, or switch timeframes.
-            </div>
-          </div>
-          <form id="ai-chat-form" class="ai-chat-form" onsubmit="handleAIChatSubmit(event)">
-            <input
-              type="text"
-              id="ai-chat-input"
-              class="form-control"
-              placeholder="e.g. Analyze BTCUSDT 15m, add RSI, and mark support..."
-              required
-              autocomplete="off"
-            >
-            <button type="submit" id="ai-chat-send-btn" class="btn btn-primary btn-sm">Send</button>
-          </form>
         </div>
       </div>
     </div>
