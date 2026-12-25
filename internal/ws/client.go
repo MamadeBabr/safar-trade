@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -25,20 +26,37 @@ type Client struct {
 	userID int64
 	logger *slog.Logger
 
-	mu     sync.RWMutex
-	topics map[string]bool
+	mu        sync.RWMutex
+	topics    map[string]bool
+	closed    bool
+	pumping   atomic.Bool
+	writeDone chan struct{}
+	doneOnce  sync.Once
 }
 
 // NewClient constructs a new Client connection wrapper.
 func NewClient(hub *Hub, conn *websocket.Conn, userID int64, logger *slog.Logger) *Client {
 	return &Client{
-		hub:    hub,
-		conn:   conn,
-		send:   make(chan []byte, sendBufferSize),
-		userID: userID,
-		logger: logger,
-		topics: make(map[string]bool),
+		hub:       hub,
+		conn:      conn,
+		send:      make(chan []byte, sendBufferSize),
+		userID:    userID,
+		logger:    logger,
+		topics:    make(map[string]bool),
+		writeDone: make(chan struct{}),
 	}
+}
+
+// Done returns a channel that is closed when the client connection is finished and closed.
+func (c *Client) Done() <-chan struct{} {
+	return c.writeDone
+}
+
+// IsClosed reports whether the client's send channel has been closed.
+func (c *Client) IsClosed() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.closed
 }
 
 // SubscribedTopics returns a copy of all topics currently subscribed to by this client.
@@ -74,11 +92,54 @@ func (c *Client) removeTopic(topic string) {
 	c.mu.Unlock()
 }
 
+func (c *Client) closeSend() {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) markDone() {
+	c.doneOnce.Do(func() {
+		close(c.writeDone)
+	})
+}
+
+// Disconnect notifies the client with an error/status event and closes its connection.
+func (c *Client) Disconnect(reason string) {
+	if reason == "" {
+		reason = "disconnected by server"
+	}
+
+	c.SendEvent(NewServerEvent("error", "", map[string]any{"reason": reason}, reason))
+	c.closeSend()
+
+	if c.conn != nil {
+		// Allow WritePump to flush the disconnect event and close frame; fall back if WritePump is not running.
+		go func() {
+			select {
+			case <-c.writeDone:
+			case <-time.After(100 * time.Millisecond):
+				if !c.pumping.Load() {
+					_ = c.conn.Close()
+					c.markDone()
+				}
+			}
+		}()
+	} else {
+		c.markDone()
+	}
+}
+
 // ReadPump handles incoming WebSocket frames from the client.
 func (c *Client) ReadPump() {
 	defer func() {
 		c.hub.Unregister(c)
-		_ = c.conn.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 	}()
 
 	c.conn.SetReadLimit(maxMessageSize)
@@ -92,7 +153,9 @@ func (c *Client) ReadPump() {
 		_, payload, err := c.conn.ReadMessage()
 		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure) {
-				c.logger.Debug("websocket read error", slog.Any("error", err), slog.Int64("user_id", c.userID))
+				if c.logger != nil {
+					c.logger.Debug("websocket read error", slog.Any("error", err), slog.Int64("user_id", c.userID))
+				}
 			}
 			break
 		}
@@ -133,10 +196,14 @@ func (c *Client) ReadPump() {
 
 // WritePump pushes queued messages to the WebSocket client and handles heartbeat pings.
 func (c *Client) WritePump() {
+	c.pumping.Store(true)
 	ticker := time.NewTicker(pingPeriod)
 	defer func() {
 		ticker.Stop()
-		_ = c.conn.Close()
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+		c.markDone()
 	}()
 
 	for {
@@ -182,13 +249,21 @@ func (c *Client) SendEvent(event ServerEvent) {
 		return
 	}
 
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.closed {
+		return
+	}
+
 	select {
 	case c.send <- data:
 	default:
 		// Send buffer full - slow consumer, drop message to prevent blocking the hub
-		c.logger.Warn("dropping websocket message for slow consumer",
-			slog.Int64("user_id", c.userID),
-			slog.String("type", event.Type),
-		)
+		if c.logger != nil {
+			c.logger.Warn("dropping websocket message for slow consumer",
+				slog.Int64("user_id", c.userID),
+				slog.String("type", event.Type),
+			)
+		}
 	}
 }

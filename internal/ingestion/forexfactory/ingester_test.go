@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hossen/safar-trade/internal/ingestion/forexfactory"
@@ -181,6 +182,110 @@ func TestIngester_Ingest(t *testing.T) {
 
 		if err == nil {
 			t.Fatal("expected error, got nil")
+		}
+	})
+
+	t.Run("emits deduplicated alerts for high-impact events with actuals", func(t *testing.T) {
+		var actualValue = "5.25%"
+		clientMock := &mockClient{
+			fetchDaysFn: func(ctx context.Context, beginDate, endDate string) ([]model.RawDay, error) {
+				return []model.RawDay{
+					{
+						Date: "2026-10-25",
+						Events: []model.RawEvent{
+							{
+								ID:         json.Number("201"),
+								Name:       "US CPI y/y",
+								Country:    "USD",
+								Currency:   "USD",
+								ImpactName: "High",
+								Actual:     actualValue,
+								Forecast:   "5.10%",
+								Previous:   "5.00%",
+								Date:       "2026-10-25",
+								TimeLabel:  "16:00",
+								Dateline:   json.Number("1729830000"),
+							},
+							{
+								ID:         json.Number("202"),
+								Name:       "Upcoming High Impact Event",
+								Country:    "EUR",
+								Currency:   "EUR",
+								ImpactName: "High",
+								Actual:     "",
+								Forecast:   "2.0%",
+								Date:       "2026-10-26",
+							},
+							{
+								ID:         json.Number("203"),
+								Name:       "Minor Speech",
+								Country:    "GBP",
+								Currency:   "GBP",
+								ImpactName: "Low",
+								Actual:     "1.0%",
+								Date:       "2026-10-25",
+							},
+						},
+					},
+				}, nil
+			},
+		}
+		repoMock := &mockEconomicEventRepo{}
+
+		type emittedAlert struct {
+			level    string
+			title    string
+			message  string
+			metadata map[string]any
+		}
+		var alerts []emittedAlert
+
+		tmpAlertJSON := filepath.Join(t.TempDir(), "alerts_forexfactory.json")
+		ing := forexfactory.NewIngester(clientMock, repoMock, logger, tmpAlertJSON)
+		ing.SetAlertNotifier(func(level, title, message string, metadata map[string]any) {
+			alerts = append(alerts, emittedAlert{
+				level:    level,
+				title:    title,
+				message:  message,
+				metadata: metadata,
+			})
+		})
+
+		// 1st ingestion: emits 1 alert for event 201 (ignores 202 empty actual & 203 low impact)
+		if _, err := ing.Ingest(context.Background()); err != nil {
+			t.Fatalf("unexpected error on 1st ingest: %v", err)
+		}
+		if len(alerts) != 1 {
+			t.Fatalf("expected 1 alert on 1st ingest, got %d", len(alerts))
+		}
+		if alerts[0].level != "warning" {
+			t.Errorf("expected level warning, got %q", alerts[0].level)
+		}
+		if alerts[0].title != "[USD] US CPI y/y" {
+			t.Errorf("unexpected alert title: %q", alerts[0].title)
+		}
+		if alerts[0].metadata["event_id"] != int64(201) {
+			t.Errorf("expected event_id 201 in metadata, got %v", alerts[0].metadata["event_id"])
+		}
+
+		// 2nd ingestion with identical data: deduplicated (still 1 alert total)
+		if _, err := ing.Ingest(context.Background()); err != nil {
+			t.Fatalf("unexpected error on 2nd ingest: %v", err)
+		}
+		if len(alerts) != 1 {
+			t.Fatalf("expected duplicate ingest not to spam alerts, got %d alerts", len(alerts))
+		}
+
+		// 3rd ingestion with updated Actual: emits new alert
+		actualValue = "5.40%"
+		if _, err := ing.Ingest(context.Background()); err != nil {
+			t.Fatalf("unexpected error on 3rd ingest: %v", err)
+		}
+		if len(alerts) != 2 {
+			t.Fatalf("expected 2 alerts after actual update, got %d", len(alerts))
+		}
+		if alerts[1].metadata["actual"] != "5.40%" {
+			t.Errorf("expected updated actual 5.40%% in metadata, got %v", alerts[1].metadata["actual"])
 		}
 	})
 }

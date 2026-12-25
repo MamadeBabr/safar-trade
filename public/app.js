@@ -41,6 +41,12 @@ const state = {
   // Alerts
   alerts: [],
   unreadAlerts: 0,
+
+  // Trending & Notes
+  trendingTokens: [],
+  trendingFilter: 'all',
+  notes: [],
+  editingNoteId: null,
 };
 
 // =============================================================================
@@ -181,6 +187,8 @@ async function handleLogin(email, password) {
   if (state.activeTab === 'chart') loadCandleHistory();
   if (state.activeTab === 'subscriptions') loadSubscriptionsTab();
   if (state.activeTab === 'events') loadEconomicEvents();
+  if (state.activeTab === 'trending') loadTrendingTokens();
+  if (state.activeTab === 'notes') loadNotes();
 }
 
 async function handleRegister(email, password, fullName) {
@@ -200,6 +208,8 @@ async function handleRegister(email, password, fullName) {
 
   initWebSocket();
   if (state.activeTab === 'subscriptions') loadSubscriptionsTab();
+  if (state.activeTab === 'trending') loadTrendingTokens();
+  if (state.activeTab === 'notes') loadNotes();
 }
 
 async function logout() {
@@ -224,6 +234,8 @@ async function logout() {
   showToast('You have been signed out.', 'info');
 
   if (state.activeTab === 'subscriptions') loadSubscriptionsTab();
+  if (state.activeTab === 'trending') loadTrendingTokens();
+  if (state.activeTab === 'notes') loadNotes();
 }
 
 function renderUserNav() {
@@ -300,6 +312,12 @@ function switchTab(tabId) {
   } else if (tabId === 'events') {
     syncSubscriptionsForActiveTab();
     loadEconomicEvents();
+  } else if (tabId === 'trending') {
+    syncSubscriptionsForActiveTab();
+    loadTrendingTokens();
+  } else if (tabId === 'notes') {
+    syncSubscriptionsForActiveTab();
+    loadNotes();
   } else {
     syncSubscriptionsForActiveTab();
   }
@@ -946,7 +964,379 @@ async function loadEconomicEvents() {
 }
 
 // =============================================================================
-// 9. TAB 5: LIVE ALERTS FEED
+// 9. TAB 5: TRENDING GAINERS & LOSERS
+// =============================================================================
+async function loadTrendingTokens() {
+  const tbody = document.getElementById('trending-table-body');
+  const countBadge = document.getElementById('trending-count-badge');
+  if (!tbody) return;
+
+  tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted">Loading trending tokens...</td></tr>`;
+
+  try {
+    const res = await apiCall('/api/v1/data/trending-tokens?limit=50');
+    const tokens = Array.isArray(res?.tokens) ? res.tokens : [];
+    state.trendingTokens = tokens;
+    renderTrendingTokens();
+  } catch (err) {
+    state.trendingTokens = [];
+    if (countBadge) countBadge.textContent = '0 tokens';
+
+    if (err.status === 403 || err.status === 401 || err.message === 'Session expired') {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="9" class="text-center text-muted">
+            <span class="text-red">Subscription Required:</span> Trending gainers &amp; losers data is restricted to active subscribers.
+            ${!state.user ? `<button class="btn btn-xs btn-outline ml-2" onclick="openAuthModal('login')">Sign In</button>` : ''}
+            <button class="btn btn-xs btn-primary ml-2" onclick="switchTab('subscriptions')">Upgrade Plan</button>
+          </td>
+        </tr>
+      `;
+    } else {
+      tbody.innerHTML = `<tr><td colspan="9" class="text-center text-red">Failed to load trending tokens: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+}
+
+function setTrendingFilter(filter) {
+  state.trendingFilter = filter || 'all';
+  document.querySelectorAll('#trending-filter-group .tf-btn').forEach(btn => {
+    if (btn.dataset.filter === state.trendingFilter) btn.classList.add('active');
+    else btn.classList.remove('active');
+  });
+  renderTrendingTokens();
+}
+
+function renderTrendingTokens() {
+  const tbody = document.getElementById('trending-table-body');
+  const countBadge = document.getElementById('trending-count-badge');
+  if (!tbody) return;
+
+  let filtered = state.trendingTokens || [];
+  if (state.trendingFilter === 'gainers') {
+    filtered = filtered.filter(t => (t?.quote_usd?.percent_change_24h ?? 0) > 0);
+  } else if (state.trendingFilter === 'losers') {
+    filtered = filtered.filter(t => (t?.quote_usd?.percent_change_24h ?? 0) < 0);
+  }
+
+  if (countBadge) {
+    countBadge.textContent = `${filtered.length} token${filtered.length === 1 ? '' : 's'}`;
+  }
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center text-muted">No trending tokens found for this view.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered.map((token, idx) => {
+    const q = token.quote_usd || {};
+    const rank = token.rank_position || idx + 1;
+    const symbol = escapeHtml(token.symbol || '--');
+    const name = escapeHtml(token.name || '');
+    const platformName = token.platform?.name ? escapeHtml(token.platform.name) : '';
+    const price = q.price != null ? `$${formatPrice(q.price)}` : '--';
+
+    const pct1h = formatPercentCell(q.percent_change_1h);
+    const pct24h = formatPercentBadge(q.percent_change_24h);
+    const pct7d = formatPercentCell(q.percent_change_7d);
+    const vol24h = formatCompactUSD(q.volume_24h);
+    const mcap = formatCompactUSD(q.market_cap);
+    const cmcRank = token.cmc_rank ? `#${token.cmc_rank}` : '--';
+
+    return `
+      <tr>
+        <td class="font-mono text-dim">${rank}</td>
+        <td>
+          <div class="trending-token-cell">
+            <span class="trending-symbol">${symbol}</span>
+            <span class="trending-name">${name}</span>
+            ${platformName ? `<span class="trending-platform-tag">${platformName}</span>` : ''}
+          </div>
+        </td>
+        <td class="font-mono">${price}</td>
+        <td class="font-mono ${pct1h.cls}">${pct1h.text}</td>
+        <td>${pct24h}</td>
+        <td class="font-mono ${pct7d.cls}">${pct7d.text}</td>
+        <td class="font-mono">${vol24h}</td>
+        <td class="font-mono">${mcap}</td>
+        <td class="font-mono text-dim">${cmcRank}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function formatPercentCell(val) {
+  if (val === null || val === undefined || isNaN(Number(val))) {
+    return { text: '--', cls: 'text-dim' };
+  }
+  const num = Number(val);
+  const sign = num >= 0 ? '+' : '';
+  return {
+    text: `${sign}${num.toFixed(2)}%`,
+    cls: num >= 0 ? 'text-green' : 'text-red',
+  };
+}
+
+function formatPercentBadge(val) {
+  if (val === null || val === undefined || isNaN(Number(val))) {
+    return `<span class="badge badge-neutral">--</span>`;
+  }
+  const num = Number(val);
+  const sign = num >= 0 ? '+' : '';
+  const cls = num >= 0 ? 'change-positive' : 'change-negative';
+  return `<span class="trending-pct-badge ${cls}">${sign}${num.toFixed(2)}%</span>`;
+}
+
+function formatCompactUSD(val) {
+  if (val === null || val === undefined || isNaN(Number(val))) return '--';
+  const num = Number(val);
+  if (num >= 1e9) return `$${(num / 1e9).toFixed(2)}B`;
+  if (num >= 1e6) return `$${(num / 1e6).toFixed(2)}M`;
+  if (num >= 1e3) return `$${(num / 1e3).toFixed(2)}K`;
+  return `$${num.toFixed(2)}`;
+}
+
+// =============================================================================
+// 10. TAB 6: TRADING NOTES (CRUD)
+// =============================================================================
+function setNotesAuthRequired(required) {
+  const gate = document.getElementById('notes-auth-gate');
+  const workspace = document.getElementById('notes-workspace');
+  if (gate) gate.style.display = required ? 'block' : 'none';
+  if (workspace) workspace.style.display = required ? 'none' : 'grid';
+}
+
+async function loadNotes() {
+  const listEl = document.getElementById('notes-list');
+  const countBadge = document.getElementById('notes-count-badge');
+
+  if (!state.token) {
+    state.notes = [];
+    if (countBadge) countBadge.textContent = '0 notes';
+    setNotesAuthRequired(true);
+    return;
+  }
+
+  setNotesAuthRequired(false);
+  if (listEl) {
+    listEl.innerHTML = `<div class="empty-state">Loading notes...</div>`;
+  }
+
+  try {
+    const res = await apiCall('/api/v1/notes?limit=50&offset=0');
+    const notes = Array.isArray(res?.data) ? res.data : [];
+    state.notes = notes;
+    renderNotesList();
+  } catch (err) {
+    if (err.status === 401 || err.message === 'Session expired') {
+      state.notes = [];
+      if (countBadge) countBadge.textContent = '0 notes';
+      setNotesAuthRequired(true);
+      return;
+    }
+
+    if (listEl) {
+      listEl.innerHTML = `<div class="empty-state text-red">Failed to load notes: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+}
+
+function renderNotesList() {
+  const listEl = document.getElementById('notes-list');
+  const countBadge = document.getElementById('notes-count-badge');
+  if (!listEl) return;
+
+  const notes = state.notes || [];
+  if (countBadge) {
+    countBadge.textContent = `${notes.length} note${notes.length === 1 ? '' : 's'}`;
+  }
+
+  if (notes.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">No notes yet. Create your first trading note on the left.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = notes.map(note => {
+    const title = escapeHtml(note.title || 'Untitled');
+    const content = escapeHtml(note.content || '');
+    const category = note.category ? escapeHtml(note.category) : '';
+    const updatedAt = note.updated_at || note.created_at;
+    const dateStr = updatedAt
+      ? new Date(updatedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '';
+    const isEditing = state.editingNoteId === note.id;
+
+    return `
+      <article class="note-card ${isEditing ? 'note-card-editing' : ''}">
+        <div class="note-card-header">
+          <div class="note-card-title-row">
+            <h3 class="note-card-title">${title}</h3>
+            ${category ? `<span class="note-category-badge">${category}</span>` : ''}
+          </div>
+          <span class="note-card-time font-mono">${dateStr}</span>
+        </div>
+        <p class="note-card-content">${content}</p>
+        <div class="note-card-actions">
+          <button type="button" class="btn btn-xs btn-outline" onclick="startEditNote(${note.id})">Edit</button>
+          <button type="button" class="btn btn-xs btn-danger" onclick="deleteNote(${note.id})">Delete</button>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function resetNoteForm(focusTitle = false) {
+  state.editingNoteId = null;
+  const idInput = document.getElementById('note-edit-id');
+  const titleInput = document.getElementById('note-title-input');
+  const catInput = document.getElementById('note-category-input');
+  const contentInput = document.getElementById('note-content-input');
+  const heading = document.getElementById('note-form-heading');
+  const submitBtn = document.getElementById('note-submit-btn');
+  const cancelBtn = document.getElementById('note-cancel-btn');
+  const errBox = document.getElementById('note-form-error');
+
+  if (idInput) idInput.value = '';
+  if (titleInput) titleInput.value = '';
+  if (catInput) catInput.value = '';
+  if (contentInput) contentInput.value = '';
+  if (heading) heading.textContent = 'Create Note';
+  if (submitBtn) submitBtn.textContent = 'Save Note';
+  if (cancelBtn) cancelBtn.style.display = 'none';
+  if (errBox) errBox.style.display = 'none';
+
+  renderNotesList();
+  if (focusTitle && titleInput) {
+    if (!state.token) {
+      openAuthModal('login');
+      showToast('Please sign in to create notes.', 'info');
+      return;
+    }
+    titleInput.focus();
+  }
+}
+
+function startEditNote(noteId) {
+  const note = state.notes.find(n => n.id === noteId);
+  if (!note) return;
+
+  state.editingNoteId = note.id;
+  const idInput = document.getElementById('note-edit-id');
+  const titleInput = document.getElementById('note-title-input');
+  const catInput = document.getElementById('note-category-input');
+  const contentInput = document.getElementById('note-content-input');
+  const heading = document.getElementById('note-form-heading');
+  const submitBtn = document.getElementById('note-submit-btn');
+  const cancelBtn = document.getElementById('note-cancel-btn');
+  const errBox = document.getElementById('note-form-error');
+
+  if (idInput) idInput.value = String(note.id);
+  if (titleInput) titleInput.value = note.title || '';
+  if (catInput) catInput.value = note.category || '';
+  if (contentInput) contentInput.value = note.content || '';
+  if (heading) heading.textContent = `Edit Note #${note.id}`;
+  if (submitBtn) submitBtn.textContent = 'Update Note';
+  if (cancelBtn) cancelBtn.style.display = 'inline-flex';
+  if (errBox) errBox.style.display = 'none';
+
+  renderNotesList();
+  if (titleInput) titleInput.focus();
+}
+
+async function handleNoteSubmit(event) {
+  event.preventDefault();
+  const idInput = document.getElementById('note-edit-id');
+  const titleInput = document.getElementById('note-title-input');
+  const catInput = document.getElementById('note-category-input');
+  const contentInput = document.getElementById('note-content-input');
+  const errBox = document.getElementById('note-form-error');
+  const submitBtn = document.getElementById('note-submit-btn');
+
+  if (!state.token) {
+    setNotesAuthRequired(true);
+    openAuthModal('login');
+    return;
+  }
+
+  const title = titleInput ? titleInput.value.trim() : '';
+  const category = catInput ? catInput.value.trim() : '';
+  const content = contentInput ? contentInput.value.trim() : '';
+  const editId = idInput && idInput.value ? parseInt(idInput.value, 10) : null;
+
+  if (!title || !content) {
+    if (errBox) {
+      errBox.textContent = 'Title and content are required.';
+      errBox.style.display = 'block';
+    }
+    return;
+  }
+
+  if (errBox) errBox.style.display = 'none';
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    const payload = { title, content, category };
+    if (editId) {
+      const updated = await apiCall(`/api/v1/notes/${editId}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      state.notes = state.notes.map(n => (n.id === editId ? updated : n));
+      showToast('Note updated.', 'success');
+    } else {
+      const created = await apiCall('/api/v1/notes', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      state.notes.unshift(created);
+      showToast('Note created.', 'success');
+    }
+    resetNoteForm(false);
+  } catch (err) {
+    if (err.status === 401 || err.message === 'Session expired') {
+      setNotesAuthRequired(true);
+      showToast('Please sign in to save notes.', 'warning');
+      return;
+    }
+    if (errBox) {
+      errBox.textContent = err.message || 'Failed to save note.';
+      errBox.style.display = 'block';
+    }
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+async function deleteNote(noteId) {
+  if (!state.token) {
+    setNotesAuthRequired(true);
+    openAuthModal('login');
+    return;
+  }
+
+  if (!confirm('Delete this note?')) return;
+
+  try {
+    await apiCall(`/api/v1/notes/${noteId}`, { method: 'DELETE' });
+    state.notes = state.notes.filter(n => n.id !== noteId);
+    if (state.editingNoteId === noteId) {
+      resetNoteForm(false);
+    } else {
+      renderNotesList();
+    }
+    showToast('Note deleted.', 'info');
+  } catch (err) {
+    if (err.status === 401 || err.message === 'Session expired') {
+      setNotesAuthRequired(true);
+      showToast('Please sign in to delete notes.', 'warning');
+      return;
+    }
+    showToast(err.message || 'Failed to delete note.', 'error');
+  }
+}
+
+// =============================================================================
+// 11. TAB 7: LIVE ALERTS FEED
 // =============================================================================
 function handleIncomingAlert(alert) {
   state.alerts.unshift(alert);
@@ -1288,6 +1678,15 @@ function showToast(message, type = 'info', duration = 4000) {
     toast.style.transform = 'translateY(-10px)';
     setTimeout(() => toast.remove(), 300);
   }, duration);
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function formatPrice(val) {

@@ -38,6 +38,12 @@
         <button id="tab-btn-events" class="tab-btn" onclick="switchTab('events')">
           <span class="tab-icon">📅</span> Economic Calendar
         </button>
+        <button id="tab-btn-trending" class="tab-btn" onclick="switchTab('trending')">
+          <span class="tab-icon">🔥</span> Trending
+        </button>
+        <button id="tab-btn-notes" class="tab-btn" onclick="switchTab('notes')">
+          <span class="tab-icon">📝</span> Notes
+        </button>
         <button id="tab-btn-alerts" class="tab-btn" onclick="switchTab('alerts')">
           <span class="tab-icon">🔔</span> Live Alerts
           <span id="alerts-badge" class="badge badge-alert" style="display:none;">0</span>
@@ -216,7 +222,103 @@
         </div>
       </section>
 
-      <!-- TAB 5: Live Alerts Stream -->
+      <!-- TAB 5: Trending Gainers & Losers -->
+      <section id="view-trending" class="view-panel">
+        <div class="panel-header">
+          <div>
+            <h1 class="panel-title">Trending Gainers &amp; Losers</h1>
+            <p class="panel-desc">Top moving tokens ingested from Binance CMC market rankings.</p>
+          </div>
+          <div class="trending-controls">
+            <div class="btn-group" id="trending-filter-group">
+              <button class="tf-btn active" data-filter="all" onclick="setTrendingFilter('all')">All</button>
+              <button class="tf-btn" data-filter="gainers" onclick="setTrendingFilter('gainers')">Gainers</button>
+              <button class="tf-btn" data-filter="losers" onclick="setTrendingFilter('losers')">Losers</button>
+            </div>
+            <span id="trending-count-badge" class="badge badge-neutral">0 tokens</span>
+            <button class="btn btn-outline btn-sm" onclick="loadTrendingTokens()">🔄 Refresh</button>
+          </div>
+        </div>
+
+        <div class="table-container trending-table-container">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Token</th>
+                <th>Price (USD)</th>
+                <th>1h %</th>
+                <th>24h %</th>
+                <th>7d %</th>
+                <th>24h Volume</th>
+                <th>Market Cap</th>
+                <th>CMC Rank</th>
+              </tr>
+            </thead>
+            <tbody id="trending-table-body">
+              <tr><td colspan="9" class="text-center text-muted">Loading trending tokens...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 6: Trading Notes (CRUD) -->
+      <section id="view-notes" class="view-panel">
+        <div class="panel-header">
+          <div>
+            <h1 class="panel-title">Trading Notes</h1>
+            <p class="panel-desc">Capture trade setups, market thesis, and execution reminders.</p>
+          </div>
+          <div class="notes-header-actions">
+            <span id="notes-count-badge" class="badge badge-neutral">0 notes</span>
+            <button class="btn btn-outline btn-sm" onclick="loadNotes()">🔄 Refresh</button>
+            <button class="btn btn-primary btn-sm" onclick="resetNoteForm(true)">+ New Note</button>
+          </div>
+        </div>
+
+        <div id="notes-auth-gate" class="notes-auth-gate" style="display: none;">
+          <div class="empty-state">
+            <p><strong>Authentication Required:</strong> Please sign in to view, create, edit, and delete your notes.</p>
+            <button class="btn btn-sm btn-primary mt-3" onclick="openAuthModal('login')">Sign In / Register</button>
+          </div>
+        </div>
+
+        <div id="notes-workspace" class="notes-layout">
+          <!-- Create / Edit Note Form -->
+          <div class="note-editor-card">
+            <div class="note-editor-header">
+              <h2 id="note-form-heading">Create Note</h2>
+              <button id="note-cancel-btn" type="button" class="btn btn-xs btn-outline" style="display: none;" onclick="resetNoteForm()">Cancel Edit</button>
+            </div>
+            <form id="note-form" onsubmit="handleNoteSubmit(event)">
+              <input type="hidden" id="note-edit-id" value="">
+              <div class="form-group">
+                <label for="note-title-input">Title</label>
+                <input type="text" id="note-title-input" class="form-control" placeholder="e.g. BTC Breakout Setup" maxlength="255" required>
+              </div>
+              <div class="form-group">
+                <label for="note-category-input">Category (Optional)</label>
+                <input type="text" id="note-category-input" class="form-control" placeholder="e.g. Strategy, Macro, BTC" maxlength="50">
+              </div>
+              <div class="form-group">
+                <label for="note-content-input">Content</label>
+                <textarea id="note-content-input" class="form-control note-textarea" rows="6" placeholder="Write your trading notes here..." required></textarea>
+              </div>
+              <div id="note-form-error" class="auth-error" style="display: none;"></div>
+              <button type="submit" id="note-submit-btn" class="btn btn-primary btn-block">Save Note</button>
+            </form>
+          </div>
+
+          <!-- Saved Notes List -->
+          <div class="notes-list-panel">
+            <div id="notes-list" class="notes-list">
+              <div class="empty-state">Loading notes...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 7: Live Alerts Stream -->
       <section id="view-alerts" class="view-panel">
         <div class="panel-header">
           <div>

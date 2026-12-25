@@ -15,11 +15,16 @@ const (
 	authUserKey contextKey = "auth_user"
 )
 
-// Authenticate verifies the incoming Bearer JWT access token and injects claims into context.
+// RequireAuth verifies the incoming Bearer JWT access token and injects claims into context.
 // Used for standard net/http handlers.
-func Authenticate(authService service.AuthService) Middleware {
+func RequireAuth(authService service.AuthService) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if authService == nil {
+				writeJSONError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" {
 				writeJSONError(w, http.StatusUnauthorized, "missing authorization header")
@@ -46,6 +51,31 @@ func Authenticate(authService service.AuthService) Middleware {
 	}
 }
 
+// Authenticate is an alias for RequireAuth preserved for backward compatibility.
+func Authenticate(authService service.AuthService) Middleware {
+	return RequireAuth(authService)
+}
+
+// RequireAdmin ensures the authenticated user has the "admin" role.
+func RequireAdmin() Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetAuthUser(r.Context())
+			if claims == nil {
+				writeJSONError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+
+			if !strings.EqualFold(strings.TrimSpace(claims.Role), "admin") {
+				writeJSONError(w, http.StatusForbidden, "admin access required")
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequireSubscription ensures that the authenticated user has an active, non-expired subscription.
 // Subscription status is checked against the Redis cache with automatic PostgreSQL fallback.
 func RequireSubscription(subService service.SubscriptionService) Middleware {
@@ -54,6 +84,10 @@ func RequireSubscription(subService service.SubscriptionService) Middleware {
 			claims := GetAuthUser(r.Context())
 			if claims == nil {
 				writeJSONError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+			if subService == nil {
+				writeJSONError(w, http.StatusInternalServerError, "subscription service unavailable")
 				return
 			}
 
@@ -138,6 +172,18 @@ func GetUserID(ctx context.Context) int64 {
 		return claims.UserID
 	}
 	return 0
+}
+
+// Protect wraps an http.HandlerFunc with the provided middlewares, failing closed with 401 if any middleware is nil.
+func Protect(handler http.HandlerFunc, middlewares ...Middleware) http.Handler {
+	for _, mw := range middlewares {
+		if mw == nil {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeJSONError(w, http.StatusUnauthorized, "authentication required")
+			})
+		}
+	}
+	return Chain(handler, middlewares...)
 }
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {

@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/hossen/safar-trade/internal/ingestion/trending"
+	"github.com/hossen/safar-trade/internal/middleware"
 	redisStore "github.com/hossen/safar-trade/internal/storage/redis"
 )
 
@@ -25,11 +26,11 @@ func NewTrendingHandler(ingester trending.Ingester, store redisStore.TrendingSto
 	}
 }
 
-// RegisterRoutes registers the trending ingestion and token query endpoints.
-func (h *TrendingHandler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/v1/ingestion/trending", h.TriggerTrendingIngestion)
-	mux.HandleFunc("GET /api/v1/trending-tokens", h.ListTrendingTokens)
-	mux.HandleFunc("GET /api/v1/trending-tokens/{id}", h.GetTrendingTokenByID)
+// RegisterRoutes registers the trending ingestion and token query endpoints with auth, admin, and subscription protection.
+func (h *TrendingHandler) RegisterRoutes(mux *http.ServeMux, authMW, adminMW, subMW middleware.Middleware) {
+	mux.Handle("POST /api/v1/ingestion/trending", middleware.Protect(h.TriggerTrendingIngestion, authMW, adminMW))
+	mux.Handle("GET /api/v1/trending-tokens", middleware.Protect(h.ListTrendingTokens, authMW, subMW))
+	mux.Handle("GET /api/v1/trending-tokens/{id}", middleware.Protect(h.GetTrendingTokenByID, authMW, subMW))
 }
 
 // TriggerTrendingIngestion handles POST /api/v1/ingestion/trending

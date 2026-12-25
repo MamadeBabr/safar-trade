@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/hossen/safar-trade/internal/model"
@@ -15,6 +17,7 @@ import (
 // Ingester coordinates fetching, parsing, and persisting Forex Factory economic events.
 type Ingester interface {
 	Ingest(ctx context.Context) (*model.IngestionResult, error)
+	SetAlertNotifier(fn func(level, title, message string, metadata map[string]any))
 }
 
 type ingester struct {
@@ -22,6 +25,10 @@ type ingester struct {
 	repo     repository.EconomicEventRepository
 	logger   *slog.Logger
 	jsonPath string
+
+	mu            sync.Mutex
+	alertNotifier func(level, title, message string, metadata map[string]any)
+	seenEvents    map[int64]string
 }
 
 var _ Ingester = (*ingester)(nil)
@@ -32,11 +39,19 @@ func NewIngester(client Client, repo repository.EconomicEventRepository, logger 
 		jsonPath = "forexfactory.json"
 	}
 	return &ingester{
-		client:   client,
-		repo:     repo,
-		logger:   logger,
-		jsonPath: jsonPath,
+		client:     client,
+		repo:       repo,
+		logger:     logger,
+		jsonPath:   jsonPath,
+		seenEvents: make(map[int64]string),
 	}
+}
+
+// SetAlertNotifier configures an optional callback notified when high-impact events release actual values.
+func (ing *ingester) SetAlertNotifier(fn func(level, title, message string, metadata map[string]any)) {
+	ing.mu.Lock()
+	defer ing.mu.Unlock()
+	ing.alertNotifier = fn
 }
 
 func (ing *ingester) Ingest(ctx context.Context) (*model.IngestionResult, error) {
@@ -115,6 +130,7 @@ func (ing *ingester) Ingest(ctx context.Context) (*model.IngestionResult, error)
 		)
 
 		if jsonSaved {
+			ing.emitHighImpactAlerts(eventsToSave)
 			// Gracefully succeed with degraded status notice
 			return &model.IngestionResult{
 				Status:      "degraded (saved to json fallback, database unavailable)",
@@ -127,6 +143,8 @@ func (ing *ingester) Ingest(ctx context.Context) (*model.IngestionResult, error)
 
 		return nil, fmt.Errorf("failed to save to database (%v) and json fallback failed", dbErr)
 	}
+
+	ing.emitHighImpactAlerts(eventsToSave)
 
 	result := &model.IngestionResult{
 		Status:      "success",
@@ -144,6 +162,89 @@ func (ing *ingester) Ingest(ctx context.Context) (*model.IngestionResult, error)
 	)
 
 	return result, nil
+}
+
+func (ing *ingester) emitHighImpactAlerts(events []model.EconomicEvent) {
+	ing.mu.Lock()
+	notifier := ing.alertNotifier
+	if notifier == nil {
+		ing.mu.Unlock()
+		return
+	}
+	if ing.seenEvents == nil {
+		ing.seenEvents = make(map[int64]string)
+	}
+
+	type pendingAlert struct {
+		level    string
+		title    string
+		message  string
+		metadata map[string]any
+	}
+	var alerts []pendingAlert
+
+	for _, ev := range events {
+		if !strings.EqualFold(strings.TrimSpace(ev.ImpactName), "High") {
+			continue
+		}
+		actual := strings.TrimSpace(ev.Actual)
+		if actual == "" {
+			continue
+		}
+
+		sig := fmt.Sprintf("%s|%s|%s|%s",
+			actual,
+			strings.TrimSpace(ev.Forecast),
+			strings.TrimSpace(ev.Previous),
+			strings.TrimSpace(ev.Revision),
+		)
+		if prevSig, seen := ing.seenEvents[ev.ID]; seen && prevSig == sig {
+			continue
+		}
+		ing.seenEvents[ev.ID] = sig
+
+		currency := strings.TrimSpace(ev.Currency)
+		if currency == "" {
+			currency = strings.TrimSpace(ev.Country)
+		}
+		title := ev.Name
+		if currency != "" {
+			title = fmt.Sprintf("[%s] %s", currency, ev.Name)
+		}
+
+		msg := fmt.Sprintf("Actual: %s", actual)
+		if f := strings.TrimSpace(ev.Forecast); f != "" {
+			msg += fmt.Sprintf(" | Forecast: %s", f)
+		}
+		if p := strings.TrimSpace(ev.Previous); p != "" {
+			msg += fmt.Sprintf(" | Previous: %s", p)
+		}
+		if t := strings.TrimSpace(ev.TimeLabel); t != "" {
+			msg += fmt.Sprintf(" (%s)", t)
+		}
+
+		alerts = append(alerts, pendingAlert{
+			level:   "warning",
+			title:   title,
+			message: msg,
+			metadata: map[string]any{
+				"event_id": ev.ID,
+				"currency": ev.Currency,
+				"country":  ev.Country,
+				"impact":   ev.ImpactName,
+				"actual":   ev.Actual,
+				"forecast": ev.Forecast,
+				"previous": ev.Previous,
+				"revision": ev.Revision,
+				"date":     ev.Date,
+			},
+		})
+	}
+	ing.mu.Unlock()
+
+	for _, a := range alerts {
+		notifier(a.level, a.title, a.message, a.metadata)
+	}
 }
 
 func writeJSONFile(filePath string, data any) error {

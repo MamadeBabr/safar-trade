@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/hossen/safar-trade/internal/ingestion/forexfactory"
+	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/repository"
 )
 
@@ -25,11 +26,11 @@ func NewIngestionHandler(ingester forexfactory.Ingester, repo repository.Economi
 	}
 }
 
-// RegisterRoutes registers the ingestion and economic event endpoints.
-func (h *IngestionHandler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/v1/ingestion/forex-factory", h.TriggerForexFactoryIngestion)
-	mux.HandleFunc("GET /api/v1/economic-events", h.ListEconomicEvents)
-	mux.HandleFunc("GET /api/v1/economic-events/{id}", h.GetEconomicEventByID)
+// RegisterRoutes registers the ingestion and economic event endpoints with auth, admin, and subscription protection.
+func (h *IngestionHandler) RegisterRoutes(mux *http.ServeMux, authMW, adminMW, subMW middleware.Middleware) {
+	mux.Handle("POST /api/v1/ingestion/forex-factory", middleware.Protect(h.TriggerForexFactoryIngestion, authMW, adminMW))
+	mux.Handle("GET /api/v1/economic-events", middleware.Protect(h.ListEconomicEvents, authMW, subMW))
+	mux.Handle("GET /api/v1/economic-events/{id}", middleware.Protect(h.GetEconomicEventByID, authMW, subMW))
 }
 
 // TriggerForexFactoryIngestion handles POST /api/v1/ingestion/forex-factory

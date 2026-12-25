@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/hossen/safar-trade/internal/model"
@@ -29,11 +32,26 @@ type Collector struct {
 	spotStream    *Stream
 	futuresStream *Stream
 	listeners     []func(candle *model.Candle)
+
+	mu            sync.RWMutex
+	activeSymbols []string
 }
 
 // RegisterCandleListener attaches a callback invoked on every incoming candle tick.
 func (c *Collector) RegisterCandleListener(fn func(candle *model.Candle)) {
 	c.listeners = append(c.listeners, fn)
+}
+
+// ActiveSymbols returns a sorted, deduplicated copy of the collector's active symbols, if any.
+func (c *Collector) ActiveSymbols() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.activeSymbols) == 0 {
+		return nil
+	}
+	out := make([]string, len(c.activeSymbols))
+	copy(out, c.activeSymbols)
+	return out
 }
 
 // NewCollector constructs a new Binance Ingestion Collector.
@@ -56,10 +74,11 @@ func NewCollector(
 	}
 
 	return &Collector{
-		cfg:         cfg,
-		candleStore: candleStore,
-		logger:      logger,
-		fetcher:     NewSymbolFetcher(logger),
+		cfg:           cfg,
+		candleStore:   candleStore,
+		logger:        logger,
+		fetcher:       NewSymbolFetcher(logger),
+		activeSymbols: mergeAndSortSymbols(cfg.ExplicitSymbols),
 	}
 }
 
@@ -87,6 +106,10 @@ func (c *Collector) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to fetch Binance futures symbols: %w", err)
 		}
 	}
+
+	c.mu.Lock()
+	c.activeSymbols = mergeAndSortSymbols(spotSymbols, futuresSymbols)
+	c.mu.Unlock()
 
 	// 2. Initialize WebSocket streams
 	c.spotStream = NewStream(StreamOptions{
@@ -150,4 +173,26 @@ func (c *Collector) handleCandle(candle *model.Candle) {
 	for _, fn := range c.listeners {
 		fn(candle)
 	}
+}
+
+func mergeAndSortSymbols(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	for _, group := range groups {
+		for _, raw := range group {
+			sym := strings.ToUpper(strings.TrimSpace(raw))
+			if sym == "" {
+				continue
+			}
+			seen[sym] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(seen))
+	for sym := range seen {
+		result = append(result, sym)
+	}
+	sort.Strings(result)
+	return result
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 
+	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/model"
 	"github.com/hossen/safar-trade/internal/repository"
 	"github.com/hossen/safar-trade/internal/service"
@@ -32,16 +33,17 @@ func NewNoteHandler(service service.NoteService, validate *validator.Validate) *
 }
 
 // RegisterRoutes registers endpoints onto the Go 1.22+ standard library ServeMux.
+// All /api/v1/notes* routes require authentication; GET /healthz remains public.
 //
 // Node comparison:
 // In Go 1.22+, `http.ServeMux` natively supports HTTP methods and URL path parameters
 // (e.g., "GET /api/v1/notes/{id}") without needing Express, Fastify, or third-party routers like Chi/Gorilla!
-func (h *NoteHandler) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/v1/notes", h.Create)
-	mux.HandleFunc("GET /api/v1/notes", h.List)
-	mux.HandleFunc("GET /api/v1/notes/{id}", h.GetByID)
-	mux.HandleFunc("PUT /api/v1/notes/{id}", h.Update)
-	mux.HandleFunc("DELETE /api/v1/notes/{id}", h.Delete)
+func (h *NoteHandler) RegisterRoutes(mux *http.ServeMux, authMW middleware.Middleware) {
+	mux.Handle("POST /api/v1/notes", middleware.Protect(h.Create, authMW))
+	mux.Handle("GET /api/v1/notes", middleware.Protect(h.List, authMW))
+	mux.Handle("GET /api/v1/notes/{id}", middleware.Protect(h.GetByID, authMW))
+	mux.Handle("PUT /api/v1/notes/{id}", middleware.Protect(h.Update, authMW))
+	mux.Handle("DELETE /api/v1/notes/{id}", middleware.Protect(h.Delete, authMW))
 	mux.HandleFunc("GET /healthz", h.HealthCheck)
 }
 

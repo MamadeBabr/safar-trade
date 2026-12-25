@@ -13,6 +13,7 @@ import (
 	"github.com/go-playground/validator/v10"
 
 	"github.com/hossen/safar-trade/internal/handler"
+	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/model"
 	"github.com/hossen/safar-trade/internal/repository"
 	"github.com/hossen/safar-trade/internal/service"
@@ -70,11 +71,32 @@ func (m *mockNoteService) Delete(ctx context.Context, id int64) error {
 // Compile-time interface check
 var _ service.NoteService = (*mockNoteService)(nil)
 
+type noteTestAuthService struct{}
+
+func (m *noteTestAuthService) Register(ctx context.Context, req model.RegisterRequest, userAgent, ip string) (*model.AuthResponse, error) {
+	return nil, nil
+}
+func (m *noteTestAuthService) Login(ctx context.Context, req model.LoginRequest, userAgent, ip string) (*model.AuthResponse, error) {
+	return nil, nil
+}
+func (m *noteTestAuthService) RefreshToken(ctx context.Context, req model.RefreshTokenRequest, userAgent, ip string) (*model.TokenPair, error) {
+	return nil, nil
+}
+func (m *noteTestAuthService) Logout(ctx context.Context, refreshToken string, userID int64) error {
+	return nil
+}
+func (m *noteTestAuthService) ValidateAccessToken(token string) (*service.JWTClaims, error) {
+	if token == "valid-note-token" {
+		return &service.JWTClaims{UserID: 1, Email: "user@example.com", Role: "user"}, nil
+	}
+	return nil, service.ErrInvalidToken
+}
+
 func setupTestRouter(mock *mockNoteService) *http.ServeMux {
 	validate := validator.New()
 	h := handler.NewNoteHandler(mock, validate)
 	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
+	h.RegisterRoutes(mux, middleware.RequireAuth(&noteTestAuthService{}))
 	return mux
 }
 
@@ -100,6 +122,7 @@ func TestNoteHandler_Create(t *testing.T) {
 		body := []byte(`{"title":"Learning Go","content":"Idiomatic Go for Node devs"}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer valid-note-token")
 		rec := httptest.NewRecorder()
 
 		// Execute the request through the router
@@ -127,6 +150,7 @@ func TestNoteHandler_Create(t *testing.T) {
 		body := []byte(`{"content":"No title here"}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer valid-note-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -151,6 +175,7 @@ func TestNoteHandler_Create(t *testing.T) {
 
 		body := []byte(`{invalid-json}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/notes", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer valid-note-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -181,6 +206,7 @@ func TestNoteHandler_GetByID(t *testing.T) {
 		router := setupTestRouter(mockSvc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/notes/123", nil)
+		req.Header.Set("Authorization", "Bearer valid-note-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -209,6 +235,7 @@ func TestNoteHandler_GetByID(t *testing.T) {
 		router := setupTestRouter(mockSvc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/notes/9999", nil)
+		req.Header.Set("Authorization", "Bearer valid-note-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -223,6 +250,7 @@ func TestNoteHandler_GetByID(t *testing.T) {
 		router := setupTestRouter(mockSvc)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/notes/not-a-number", nil)
+		req.Header.Set("Authorization", "Bearer valid-note-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -231,6 +259,42 @@ func TestNoteHandler_GetByID(t *testing.T) {
 			t.Fatalf("expected status %d, got %d", http.StatusBadRequest, rec.Code)
 		}
 	})
+}
+
+func TestNoteHandler_AuthProtection(t *testing.T) {
+	router := setupTestRouter(&mockNoteService{})
+
+	endpoints := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/notes"},
+		{http.MethodGet, "/api/v1/notes"},
+		{http.MethodGet, "/api/v1/notes/1"},
+		{http.MethodPut, "/api/v1/notes/1"},
+		{http.MethodDelete, "/api/v1/notes/1"},
+	}
+
+	for _, ep := range endpoints {
+		t.Run(ep.method+" "+ep.path+" rejects missing auth", func(t *testing.T) {
+			req := httptest.NewRequest(ep.method, ep.path, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 for %s %s without token, got %d", ep.method, ep.path, rec.Code)
+			}
+		})
+
+		t.Run(ep.method+" "+ep.path+" rejects invalid token", func(t *testing.T) {
+			req := httptest.NewRequest(ep.method, ep.path, nil)
+			req.Header.Set("Authorization", "Bearer bad-token")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 for %s %s with bad token, got %d", ep.method, ep.path, rec.Code)
+			}
+		})
+	}
 }
 
 func TestNoteHandler_HealthCheck(t *testing.T) {

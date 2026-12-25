@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -15,11 +16,20 @@ import (
 // SubscriptionHandler handles listing packages and purchasing/cancelling subscriptions.
 type SubscriptionHandler struct {
 	subService service.SubscriptionService
+	mu         sync.RWMutex
+	onCancel   func(userID int64)
 }
 
 // NewSubscriptionHandler creates a new SubscriptionHandler.
 func NewSubscriptionHandler(subService service.SubscriptionService) *SubscriptionHandler {
 	return &SubscriptionHandler{subService: subService}
+}
+
+// SetOnCancel registers an optional callback invoked after a user's subscription is canceled.
+func (h *SubscriptionHandler) SetOnCancel(fn func(userID int64)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onCancel = fn
 }
 
 // RegisterRoutes registers OpenAPI 3.1 package and subscription endpoints.
@@ -133,6 +143,13 @@ func (h *SubscriptionHandler) RegisterRoutes(api huma.API, authMW huma.Middlewar
 				return nil, huma.Error404NotFound("no active subscription to cancel")
 			}
 			return nil, huma.Error500InternalServerError("failed to cancel subscription: " + err.Error())
+		}
+
+		h.mu.RLock()
+		onCancel := h.onCancel
+		h.mu.RUnlock()
+		if onCancel != nil {
+			onCancel(userID)
 		}
 
 		return &struct {

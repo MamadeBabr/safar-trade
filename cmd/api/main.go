@@ -182,13 +182,22 @@ func main() {
 	// WebSocket Real-time Hub & Streaming Handler
 	wsHub := ws.NewHub(logger)
 	go wsHub.Run(ctx)
-	wsHandler := handler.NewWSHandler(wsHub, authService, subService, logger)
+	wsHandler := handler.NewWSHandler(wsHub, authService, subService, logger, cfg.CORSOrigin)
+
+	// Wire real-time alert & subscription hooks
+	ffIngester.SetAlertNotifier(wsHub.BroadcastAlert)
+	subHandler.SetOnCancel(func(userID int64) {
+		wsHub.DisconnectUser(userID, "subscription canceled")
+	})
 
 	// 6. Setup Router & Documentation (Standard Library Go 1.22+ ServeMux + Huma OpenAPI 3.1)
 	mux := http.NewServeMux()
-	noteHandler.RegisterRoutes(mux)
-	ingestionHandler.RegisterRoutes(mux)
-	trendingHandler.RegisterRoutes(mux)
+	authMW := middleware.RequireAuth(authService)
+	adminMW := middleware.RequireAdmin()
+	subMW := middleware.RequireSubscription(subService)
+	noteHandler.RegisterRoutes(mux, authMW)
+	ingestionHandler.RegisterRoutes(mux, authMW, adminMW, subMW)
+	trendingHandler.RegisterRoutes(mux, authMW, adminMW, subMW)
 	wsHandler.RegisterRoutes(mux)
 
 	// Configure Huma v2 with automatic interactive OpenAPI documentation at /docs
@@ -293,6 +302,7 @@ func main() {
 			candleStore,
 			logger,
 		)
+		dataHandler.SetSymbolsProvider(binanceCollector.ActiveSymbols)
 
 		// Initialize multi-timeframe candle processor (5m, 15m, 30m, 60m, 240m, 1d, 1w, 1M)
 		tfProcessor = tfCandle.NewProcessor(tfRepo, redisClient, logger, cfg.BinanceFlushInterval)

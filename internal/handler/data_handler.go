@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -20,6 +21,9 @@ type DataHandler struct {
 	candleRepo    tfCandle.Repository
 	eventRepo     repository.EconomicEventRepository
 	trendingStore redisStore.TrendingStore
+
+	mu              sync.RWMutex
+	symbolsProvider func() []string
 }
 
 // NewDataHandler constructs a DataHandler.
@@ -33,6 +37,13 @@ func NewDataHandler(
 		eventRepo:     eventRepo,
 		trendingStore: trendingStore,
 	}
+}
+
+// SetSymbolsProvider sets an optional callback returning active trading symbols for GET /api/v1/data/symbols.
+func (h *DataHandler) SetSymbolsProvider(fn func() []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.symbolsProvider = fn
 }
 
 // CandleHistoryInput defines the query parameters for retrieving candlestick history.
@@ -258,11 +269,26 @@ func (h *DataHandler) RegisterRoutes(api huma.API, subRequiredMW huma.Middleware
 			Symbols []string `json:"symbols"`
 		}
 	}, error) {
-		symbols := []string{
-			"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
-			"DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "SUIUSDT",
-			"NEARUSDT", "APTUSDT", "DOTUSDT", "PEPEUSDT", "SHIBUSDT",
-			"LTCUSDT", "TRXUSDT", "TONUSDT", "MATICUSDT", "UNIUSDT",
+		var symbols []string
+		h.mu.RLock()
+		provider := h.symbolsProvider
+		h.mu.RUnlock()
+
+		if provider != nil {
+			for _, s := range provider() {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					symbols = append(symbols, trimmed)
+				}
+			}
+		}
+
+		if len(symbols) == 0 {
+			symbols = []string{
+				"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT",
+				"DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "SUIUSDT",
+				"NEARUSDT", "APTUSDT", "DOTUSDT", "PEPEUSDT", "SHIBUSDT",
+				"LTCUSDT", "TRXUSDT", "TONUSDT", "MATICUSDT", "UNIUSDT",
+			}
 		}
 		return &struct {
 			Body struct {

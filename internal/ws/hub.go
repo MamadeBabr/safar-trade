@@ -7,8 +7,9 @@ import (
 )
 
 type topicAction struct {
-	client *Client
-	topic  string
+	client    *Client
+	topic     string
+	subscribe bool
 }
 
 type broadcastMessage struct {
@@ -25,25 +26,23 @@ type Hub struct {
 	topics      map[string]map[*Client]bool
 	userClients map[int64]map[*Client]bool
 
-	register   chan *Client
-	unregister chan *Client
-	subChan    chan topicAction
-	unsubChan  chan topicAction
-	broadcast  chan broadcastMessage
+	register     chan *Client
+	unregister   chan *Client
+	topicActions chan topicAction
+	broadcast    chan broadcastMessage
 }
 
 // NewHub creates a new WebSocket Hub.
 func NewHub(logger *slog.Logger) *Hub {
 	return &Hub{
-		logger:      logger,
-		clients:     make(map[*Client]bool),
-		topics:      make(map[string]map[*Client]bool),
-		userClients: make(map[int64]map[*Client]bool),
-		register:    make(chan *Client, 128),
-		unregister:  make(chan *Client, 128),
-		subChan:     make(chan topicAction, 256),
-		unsubChan:   make(chan topicAction, 256),
-		broadcast:   make(chan broadcastMessage, 1024),
+		logger:       logger,
+		clients:      make(map[*Client]bool),
+		topics:       make(map[string]map[*Client]bool),
+		userClients:  make(map[int64]map[*Client]bool),
+		register:     make(chan *Client, 128),
+		unregister:   make(chan *Client, 128),
+		topicActions: make(chan topicAction, 512),
+		broadcast:    make(chan broadcastMessage, 1024),
 	}
 }
 
@@ -52,11 +51,16 @@ func (h *Hub) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			h.logger.Info("shutting down websocket hub")
+			if h.logger != nil {
+				h.logger.Info("shutting down websocket hub")
+			}
 			h.closeAll()
 			return
 
 		case client := <-h.register:
+			if client == nil || client.IsClosed() {
+				continue
+			}
 			h.mu.Lock()
 			h.clients[client] = true
 			if client.userID > 0 {
@@ -66,13 +70,18 @@ func (h *Hub) Run(ctx context.Context) {
 				h.userClients[client.userID][client] = true
 			}
 			h.mu.Unlock()
-			h.logger.Debug("websocket client registered", slog.Int64("user_id", client.userID))
+			if h.logger != nil {
+				h.logger.Debug("websocket client registered", slog.Int64("user_id", client.userID))
+			}
 
 		case client := <-h.unregister:
+			if client == nil {
+				continue
+			}
 			h.mu.Lock()
 			if _, ok := h.clients[client]; ok {
 				delete(h.clients, client)
-				close(client.send)
+				client.closeSend()
 
 				// Remove from user index
 				if client.userID > 0 && h.userClients[client.userID] != nil {
@@ -83,32 +92,33 @@ func (h *Hub) Run(ctx context.Context) {
 				}
 
 				// Remove from all topics
-				for topic := range client.topics {
-					if clients, exists := h.topics[topic]; exists {
-						delete(clients, client)
-						if len(clients) == 0 {
-							delete(h.topics, topic)
-						}
+				for topic, clients := range h.topics {
+					delete(clients, client)
+					if len(clients) == 0 {
+						delete(h.topics, topic)
 					}
 				}
 			}
 			h.mu.Unlock()
-			h.logger.Debug("websocket client unregistered", slog.Int64("user_id", client.userID))
-
-		case action := <-h.subChan:
-			h.mu.Lock()
-			if h.topics[action.topic] == nil {
-				h.topics[action.topic] = make(map[*Client]bool)
+			if h.logger != nil {
+				h.logger.Debug("websocket client unregistered", slog.Int64("user_id", client.userID))
 			}
-			h.topics[action.topic][action.client] = true
-			h.mu.Unlock()
 
-		case action := <-h.unsubChan:
+		case action := <-h.topicActions:
 			h.mu.Lock()
-			if clients, ok := h.topics[action.topic]; ok {
-				delete(clients, action.client)
-				if len(clients) == 0 {
-					delete(h.topics, action.topic)
+			if action.subscribe {
+				if !action.client.IsClosed() {
+					if h.topics[action.topic] == nil {
+						h.topics[action.topic] = make(map[*Client]bool)
+					}
+					h.topics[action.topic][action.client] = true
+				}
+			} else {
+				if clients, ok := h.topics[action.topic]; ok {
+					delete(clients, action.client)
+					if len(clients) == 0 {
+						delete(h.topics, action.topic)
+					}
 				}
 			}
 			h.mu.Unlock()
@@ -136,14 +146,54 @@ func (h *Hub) Unregister(client *Client) {
 	h.unregister <- client
 }
 
-// Subscribe attaches a client to a specific topic channel.
+// Subscribe attaches a client to a specific topic channel in FIFO order.
 func (h *Hub) Subscribe(client *Client, topic string) {
-	h.subChan <- topicAction{client: client, topic: topic}
+	h.topicActions <- topicAction{client: client, topic: topic, subscribe: true}
 }
 
-// Unsubscribe detaches a client from a specific topic channel.
+// Unsubscribe detaches a client from a specific topic channel in FIFO order.
 func (h *Hub) Unsubscribe(client *Client, topic string) {
-	h.unsubChan <- topicAction{client: client, topic: topic}
+	h.topicActions <- topicAction{client: client, topic: topic, subscribe: false}
+}
+
+// DisconnectUser notifies and closes all active WebSocket connections for the specified user.
+func (h *Hub) DisconnectUser(userID int64, reason string) {
+	if userID <= 0 {
+		return
+	}
+
+	h.mu.Lock()
+	userMap := h.userClients[userID]
+	if len(userMap) == 0 {
+		h.mu.Unlock()
+		return
+	}
+
+	targets := make([]*Client, 0, len(userMap))
+	for client := range userMap {
+		targets = append(targets, client)
+		delete(h.clients, client)
+		for topic, topicClients := range h.topics {
+			delete(topicClients, client)
+			if len(topicClients) == 0 {
+				delete(h.topics, topic)
+			}
+		}
+	}
+	delete(h.userClients, userID)
+	h.mu.Unlock()
+
+	for _, client := range targets {
+		client.Disconnect(reason)
+	}
+
+	if h.logger != nil {
+		h.logger.Info("disconnected user websocket connections",
+			slog.Int64("user_id", userID),
+			slog.Int("connections", len(targets)),
+			slog.String("reason", reason),
+		)
+	}
 }
 
 // Broadcast sends an event to all clients subscribed to `topic`. Non-blocking.
@@ -153,7 +203,9 @@ func (h *Hub) Broadcast(topic string, data any) {
 	case h.broadcast <- broadcastMessage{topic: topic, event: event}:
 	default:
 		// Drop message if broadcast channel is congested
-		h.logger.Warn("hub broadcast channel full, dropping message", slog.String("topic", topic))
+		if h.logger != nil {
+			h.logger.Warn("hub broadcast channel full, dropping message", slog.String("topic", topic))
+		}
 	}
 }
 
@@ -164,7 +216,9 @@ func (h *Hub) BroadcastCandle(symbol, timeframe string, candle any) {
 	select {
 	case h.broadcast <- broadcastMessage{topic: topic, event: event}:
 	default:
-		h.logger.Warn("hub candle broadcast dropped due to backpressure", slog.String("topic", topic))
+		if h.logger != nil {
+			h.logger.Warn("hub candle broadcast dropped due to backpressure", slog.String("topic", topic))
+		}
 	}
 }
 
@@ -181,7 +235,9 @@ func (h *Hub) BroadcastAlert(level, title, message string, metadata map[string]a
 	select {
 	case h.broadcast <- broadcastMessage{topic: topic, event: event}:
 	default:
-		h.logger.Warn("hub alert broadcast dropped due to backpressure", slog.String("title", title))
+		if h.logger != nil {
+			h.logger.Warn("hub alert broadcast dropped due to backpressure", slog.String("title", title))
+		}
 	}
 }
 
@@ -204,12 +260,32 @@ func (h *Hub) ClientCount() int {
 	return len(h.clients)
 }
 
+// UserClientCount returns the number of active connections for a specific user.
+func (h *Hub) UserClientCount(userID int64) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.userClients[userID])
+}
+
+// IsSubscribed reports whether the given client is currently subscribed to the topic.
+func (h *Hub) IsSubscribed(client *Client, topic string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if clients, ok := h.topics[topic]; ok {
+		return clients[client]
+	}
+	return false
+}
+
 func (h *Hub) closeAll() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for client := range h.clients {
-		close(client.send)
-		_ = client.conn.Close()
+		client.closeSend()
+		if client.conn != nil {
+			_ = client.conn.Close()
+		}
+		client.markDone()
 		delete(h.clients, client)
 	}
 	h.topics = make(map[string]map[*Client]bool)

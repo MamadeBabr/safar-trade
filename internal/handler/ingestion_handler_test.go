@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/hossen/safar-trade/internal/handler"
+	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/model"
 	"github.com/hossen/safar-trade/internal/repository"
+	"github.com/hossen/safar-trade/internal/service"
 )
 
 type mockIngester struct {
@@ -25,6 +27,8 @@ func (m *mockIngester) Ingest(ctx context.Context) (*model.IngestionResult, erro
 	}
 	return &model.IngestionResult{Status: "success"}, nil
 }
+
+func (m *mockIngester) SetAlertNotifier(fn func(level, title, message string, metadata map[string]any)) {}
 
 type mockEconomicEventRepo struct {
 	upsertFn      func(ctx context.Context, event *model.EconomicEvent) (*model.EconomicEvent, error)
@@ -61,10 +65,60 @@ func (m *mockEconomicEventRepo) List(ctx context.Context, limit, offset int32) (
 	return []model.EconomicEvent{}, nil
 }
 
+type ingestionTestAuthService struct{}
+
+func (m *ingestionTestAuthService) Register(ctx context.Context, req model.RegisterRequest, userAgent, ip string) (*model.AuthResponse, error) {
+	return nil, nil
+}
+func (m *ingestionTestAuthService) Login(ctx context.Context, req model.LoginRequest, userAgent, ip string) (*model.AuthResponse, error) {
+	return nil, nil
+}
+func (m *ingestionTestAuthService) RefreshToken(ctx context.Context, req model.RefreshTokenRequest, userAgent, ip string) (*model.TokenPair, error) {
+	return nil, nil
+}
+func (m *ingestionTestAuthService) Logout(ctx context.Context, refreshToken string, userID int64) error {
+	return nil
+}
+func (m *ingestionTestAuthService) ValidateAccessToken(token string) (*service.JWTClaims, error) {
+	switch token {
+	case "admin-token":
+		return &service.JWTClaims{UserID: 1, Email: "admin@example.com", Role: "admin"}, nil
+	case "sub-user-token":
+		return &service.JWTClaims{UserID: 2, Email: "pro@example.com", Role: "user"}, nil
+	case "free-user-token":
+		return &service.JWTClaims{UserID: 3, Email: "free@example.com", Role: "user"}, nil
+	default:
+		return nil, service.ErrInvalidToken
+	}
+}
+
+type ingestionTestSubService struct{}
+
+func (m *ingestionTestSubService) ListPackages(ctx context.Context) ([]model.PackageResponse, error) {
+	return nil, nil
+}
+func (m *ingestionTestSubService) GetActiveSubscription(ctx context.Context, userID int64) (*model.SubscriptionResponse, error) {
+	return nil, nil
+}
+func (m *ingestionTestSubService) Subscribe(ctx context.Context, userID int64, req model.SubscribeRequest) (*model.SubscriptionResponse, error) {
+	return nil, nil
+}
+func (m *ingestionTestSubService) Cancel(ctx context.Context, userID int64) error {
+	return nil
+}
+func (m *ingestionTestSubService) HasActiveSubscription(ctx context.Context, userID int64) (bool, error) {
+	return userID == 1 || userID == 2, nil
+}
+
 func setupIngestionTestRouter(ingester *mockIngester, repo *mockEconomicEventRepo, jsonPath string) *http.ServeMux {
 	h := handler.NewIngestionHandler(ingester, repo, jsonPath)
 	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
+	h.RegisterRoutes(
+		mux,
+		middleware.RequireAuth(&ingestionTestAuthService{}),
+		middleware.RequireAdmin(),
+		middleware.RequireSubscription(&ingestionTestSubService{}),
+	)
 	return mux
 }
 
@@ -83,23 +137,45 @@ func TestIngestionHandler_TriggerForexFactory(t *testing.T) {
 	mockRepo := &mockEconomicEventRepo{}
 	router := setupIngestionTestRouter(mockIng, mockRepo, "")
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ingestion/forex-factory", nil)
-	rec := httptest.NewRecorder()
+	t.Run("requires authentication", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingestion/forex-factory", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected status 401, got %d", rec.Code)
+		}
+	})
 
-	router.ServeHTTP(rec, req)
+	t.Run("requires admin role", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingestion/forex-factory", nil)
+		req.Header.Set("Authorization", "Bearer sub-user-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected status 403, got %d", rec.Code)
+		}
+	})
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
-	}
+	t.Run("allows admin to trigger ingestion", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/ingestion/forex-factory", nil)
+		req.Header.Set("Authorization", "Bearer admin-token")
+		rec := httptest.NewRecorder()
 
-	var res model.IngestionResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("failed to decode response: %v", err)
-	}
+		router.ServeHTTP(rec, req)
 
-	if res.Status != "success" || res.Upserted != 42 {
-		t.Errorf("unexpected ingestion result: %+v", res)
-	}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
+		}
+
+		var res model.IngestionResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("failed to decode response: %v", err)
+		}
+
+		if res.Status != "success" || res.Upserted != 42 {
+			t.Errorf("unexpected ingestion result: %+v", res)
+		}
+	})
 }
 
 func TestIngestionHandler_ListEconomicEvents(t *testing.T) {
@@ -131,6 +207,7 @@ func TestIngestionHandler_ListEconomicEvents(t *testing.T) {
 		router := setupIngestionTestRouter(mockIng, mockRepo, "")
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events?limit=10", nil)
+		req.Header.Set("Authorization", "Bearer sub-user-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -179,6 +256,7 @@ func TestIngestionHandler_ListEconomicEvents(t *testing.T) {
 		router := setupIngestionTestRouter(mockIng, mockRepo, tmpJSON)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events?limit=10", nil)
+		req.Header.Set("Authorization", "Bearer sub-user-token")
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
@@ -192,6 +270,24 @@ func TestIngestionHandler_ListEconomicEvents(t *testing.T) {
 
 		if body["count"].(float64) != 1 {
 			t.Errorf("expected count 1, got %v", body["count"])
+		}
+	})
+	t.Run("requires auth and active subscription", func(t *testing.T) {
+		router := setupIngestionTestRouter(mockIng, &mockEconomicEventRepo{}, "")
+
+		reqNoAuth := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events", nil)
+		recNoAuth := httptest.NewRecorder()
+		router.ServeHTTP(recNoAuth, reqNoAuth)
+		if recNoAuth.Code != http.StatusUnauthorized {
+			t.Fatalf("expected status 401 without token, got %d", recNoAuth.Code)
+		}
+
+		reqFree := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events", nil)
+		reqFree.Header.Set("Authorization", "Bearer free-user-token")
+		recFree := httptest.NewRecorder()
+		router.ServeHTTP(recFree, reqFree)
+		if recFree.Code != http.StatusForbidden {
+			t.Fatalf("expected status 403 for unsubscribed user, got %d", recFree.Code)
 		}
 	})
 }
@@ -211,8 +307,26 @@ func TestIngestionHandler_GetEconomicEventByID(t *testing.T) {
 	}
 	router := setupIngestionTestRouter(mockIng, mockRepo, "")
 
+	t.Run("requires auth and active subscription", func(t *testing.T) {
+		reqNoAuth := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events/42", nil)
+		recNoAuth := httptest.NewRecorder()
+		router.ServeHTTP(recNoAuth, reqNoAuth)
+		if recNoAuth.Code != http.StatusUnauthorized {
+			t.Fatalf("expected status 401, got %d", recNoAuth.Code)
+		}
+
+		reqFree := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events/42", nil)
+		reqFree.Header.Set("Authorization", "Bearer free-user-token")
+		recFree := httptest.NewRecorder()
+		router.ServeHTTP(recFree, reqFree)
+		if recFree.Code != http.StatusForbidden {
+			t.Fatalf("expected status 403, got %d", recFree.Code)
+		}
+	})
+
 	t.Run("found event returns 200 OK", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events/42", nil)
+		req.Header.Set("Authorization", "Bearer sub-user-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
@@ -223,6 +337,7 @@ func TestIngestionHandler_GetEconomicEventByID(t *testing.T) {
 
 	t.Run("non-existent event returns 404 Not Found", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/economic-events/999", nil)
+		req.Header.Set("Authorization", "Bearer sub-user-token")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
