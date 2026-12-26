@@ -31,7 +31,7 @@ const state = {
   tickers: {},             // Map: symbol -> { o, h, l, c, v, t, is_closed }
   selectedSymbol: 'BTCUSDT',
   selectedTimeframe: '15m',
-  selectedCountback: 100,
+  selectedCountback: 200,
 
   // Charting (Vela Charts - self-hosted)
   chart: null,
@@ -679,29 +679,51 @@ function toggleChartSidePane(pane) {
 
   const paneEl = document.getElementById('chart-side-pane');
   const wlView = document.getElementById('side-pane-watchlist');
+  const demoView = document.getElementById('side-pane-demo');
+  const glossaryView = document.getElementById('side-pane-glossary');
   const evView = document.getElementById('side-pane-events');
   const notesView = document.getElementById('side-pane-notes');
   const aiView = document.getElementById('side-pane-ai');
   const wlBtn = document.getElementById('rail-btn-watchlist');
+  const demoBtn = document.getElementById('rail-btn-demo');
+  const glossaryBtn = document.getElementById('rail-btn-glossary');
   const evBtn = document.getElementById('rail-btn-events');
   const notesBtn = document.getElementById('rail-btn-notes');
   const aiBtn = document.getElementById('rail-btn-ai');
 
   if (paneEl) {
     paneEl.classList.toggle('open', target !== null);
-    paneEl.classList.toggle('wide-ai', target === 'ai');
+    paneEl.classList.toggle('wide-ai', target === 'ai' || target === 'demo' || target === 'glossary');
+    if (target !== null) {
+      applySavedSidePaneWidth();
+    } else {
+      paneEl.style.width = '';
+    }
+  }
+  const resizerEl = document.getElementById('side-pane-resizer');
+  if (resizerEl) {
+    resizerEl.classList.toggle('visible', target !== null);
   }
   if (wlView) wlView.classList.toggle('active', target === 'watchlist');
+  if (demoView) demoView.classList.toggle('active', target === 'demo');
+  if (glossaryView) glossaryView.classList.toggle('active', target === 'glossary');
   if (evView) evView.classList.toggle('active', target === 'events');
   if (notesView) notesView.classList.toggle('active', target === 'notes');
   if (aiView) aiView.classList.toggle('active', target === 'ai');
   if (wlBtn) wlBtn.classList.toggle('active', target === 'watchlist');
+  if (demoBtn) demoBtn.classList.toggle('active', target === 'demo');
+  if (glossaryBtn) glossaryBtn.classList.toggle('active', target === 'glossary');
   if (evBtn) evBtn.classList.toggle('active', target === 'events');
   if (notesBtn) notesBtn.classList.toggle('active', target === 'notes');
   if (aiBtn) aiBtn.classList.toggle('active', target === 'ai');
 
   if (target === 'watchlist') {
     renderSideWatchlist();
+  } else if (target === 'demo') {
+    if (typeof initDemoPane === 'function') initDemoPane();
+  } else if (target === 'glossary') {
+    if (typeof renderGlossaryModal === 'function') renderGlossaryModal();
+    if (typeof fetchGlossaryLiveValues === 'function') fetchGlossaryLiveValues();
   } else if (target === 'events') {
     if (!state.economicEvents || state.economicEvents.length === 0) {
       loadEconomicEvents();
@@ -939,6 +961,15 @@ function normalizeCandleBar(c) {
 
 const safarVelaProvider = {
   async getBars(ticker, timeframe, range = {}) {
+    if (typeof replayState !== 'undefined' && replayState.active && !range.to) {
+      const slice = replayState.bars.slice(0, replayState.cursor);
+      state.chartCandles = slice;
+      if (slice.length > 0) {
+        const last = slice[slice.length - 1];
+        updatePriceDisplay(last.close, last.time, last);
+      }
+      return slice;
+    }
     const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '15m';
     const symbol = String(ticker || state.selectedSymbol).toUpperCase();
     const limit = Math.min(Math.max(Number(range.limit || state.selectedCountback || 100), 1), 1000);
@@ -990,7 +1021,7 @@ const safarVelaProvider = {
         renderCandlesTable(rawCandles);
         if (uniqueBars.length > 0) {
           const latest = uniqueBars[uniqueBars.length - 1];
-          updatePriceDisplay(latest.close, latest.time);
+          updatePriceDisplay(latest.close, latest.time, latest);
         }
       }
 
@@ -1058,9 +1089,9 @@ function initChartIfNeeded() {
   };
 
   state.chart = new VelaCtor(container, {
-    symbol: `safar:${state.selectedSymbol}`,
+    // Do NOT pass 'safar:...' before registerProvider('safar', ...) runs!
     timeframe: API_TF_TO_VELA[state.selectedTimeframe] || '15',
-    bars: Math.max(state.selectedCountback, 200),
+    bars: 200,
     live: true,
     theme: velaTheme,
     upColor: '#26a69a',
@@ -1198,6 +1229,10 @@ function renderIndicatorsModal() {
     const isPresent = activeHandles.some(h => h.nativeType === type);
     const btnLabel = (isPresent && item.singleInstance) ? 'Added' : '+ Add';
     const disabledAttr = (isPresent && item.singleInstance) ? 'disabled' : '';
+    const glossaryMatch = typeof findGlossaryMatchForIndicator === 'function' ? findGlossaryMatchForIndicator(item) : null;
+    const helpBtn = glossaryMatch
+      ? `<button type="button" class="btn btn-xs btn-outline" title="Learn about ${escapeHtml(glossaryMatch.shortTitle)}" onclick="openGlossaryModal('${glossaryMatch.id}')">?</button>`
+      : '';
 
     return `
       <div class="ind-item-card">
@@ -1205,7 +1240,10 @@ function renderIndicatorsModal() {
           <div class="ind-item-name">${name}</div>
           <div class="ind-item-meta">${meta}</div>
         </div>
-        <button type="button" class="btn btn-xs ${disabledAttr ? 'btn-secondary' : 'btn-primary'}" ${disabledAttr} onclick="addChartIndicator('${safeType}')">${btnLabel}</button>
+        <div style="display:flex; gap:0.35rem; align-items:center;">
+          ${helpBtn}
+          <button type="button" class="btn btn-xs ${disabledAttr ? 'btn-secondary' : 'btn-primary'}" ${disabledAttr} onclick="addChartIndicator('${safeType}')">${btnLabel}</button>
+        </div>
       </div>
     `;
   }).join('');
@@ -1426,11 +1464,7 @@ function applyChartLayoutPayload(res) {
     });
   }
 
-  if (layout.selectedCountback && Number(layout.selectedCountback) > 0) {
-    state.selectedCountback = Number(layout.selectedCountback);
-    const cbSelect = document.getElementById('chart-countback');
-    if (cbSelect) cbSelect.value = String(state.selectedCountback);
-  }
+  // Countback is now managed automatically via scroll-back pagination.
 
   if (layout.renderer && state.chart && state.chart.renderer && typeof state.chart.renderer.applyConfig === 'function') {
     state.isRestoringChartState = true;
@@ -1545,11 +1579,12 @@ async function loadCandleHistory() {
   if (loader) loader.style.display = 'flex';
 
   try {
-    if (existed && typeof state.chart.setMarket === 'function') {
+    // Always call setMarket AFTER safar provider is registered (fixes initial load bug!)
+    if (typeof state.chart.setMarket === 'function') {
       await state.chart.setMarket({
         symbol: `safar:${symbol}`,
         timeframe: velaTf,
-        bars: countback,
+        bars: Math.max(Number(countback) || 200, 200),
       });
     } else if (typeof state.chart.ready === 'function') {
       await state.chart.ready();
@@ -1620,12 +1655,38 @@ function renderCandlesTable(candles) {
   }).join('');
 }
 
-function updatePriceDisplay(price, timestamp) {
+function updatePriceDisplay(price, timestamp, bar) {
   const priceElem = document.getElementById('chart-price-val');
+  const symElem = document.getElementById('side-wl-live-symbol');
   const timeElem = document.getElementById('chart-price-time');
 
+  if (symElem && state.selectedSymbol) {
+    symElem.textContent = state.selectedSymbol;
+  }
   if (priceElem) {
     priceElem.textContent = formatPrice(price);
+  }
+  if (bar) {
+    const o = Number(bar.open ?? bar.o);
+    const h = Number(bar.high ?? bar.h);
+    const l = Number(bar.low ?? bar.l);
+    const c = Number(bar.close ?? bar.c ?? price);
+    const oEl = document.getElementById('wl-ohlc-o');
+    const hEl = document.getElementById('wl-ohlc-h');
+    const lEl = document.getElementById('wl-ohlc-l');
+    const cEl = document.getElementById('wl-ohlc-c');
+    const isUp = Number.isFinite(o) && Number.isFinite(c) ? c >= o : true;
+    const dirClass = isUp ? 'text-green' : 'text-red';
+    if (oEl && Number.isFinite(o) && o > 0) oEl.textContent = formatPrice(o);
+    if (hEl && Number.isFinite(h) && h > 0) hEl.textContent = formatPrice(h);
+    if (lEl && Number.isFinite(l) && l > 0) lEl.textContent = formatPrice(l);
+    if (cEl && Number.isFinite(c) && c > 0) {
+      cEl.textContent = formatPrice(c);
+      cEl.className = dirClass;
+    }
+    if (priceElem && Number.isFinite(o) && o > 0) {
+      priceElem.className = `price-val font-mono ${dirClass}`;
+    }
   }
   if (timeElem && timestamp) {
     const date = new Date(timestamp);
@@ -2866,6 +2927,13 @@ function getDesiredTopicsForActiveTab() {
       getActiveWatchlistSymbols().slice(0, 50).forEach(s => {
         topics.push(`candles:${s}:1m`);
       });
+    } else if (state.chartSidePane === 'demo') {
+      topics.push(`candles:${state.selectedSymbol}:1m`);
+      if (typeof demoState !== 'undefined' && demoState.summary && Array.isArray(demoState.summary.positions)) {
+        demoState.summary.positions.forEach(p => {
+          if (p.symbol) topics.push(`candles:${String(p.symbol).toUpperCase()}:1m`);
+        });
+      }
     }
     return topics;
   }
@@ -2914,11 +2982,19 @@ function handleWSMessage(msg) {
     // Update ticker card in Market Watch
     updateTickerData(sym, candle, true);
 
-    // If candle belongs to the currently active chart symbol & timeframe, push to Vela in real-time!
-    if (sym === state.selectedSymbol && tf === state.selectedTimeframe) {
+    // Update live Demo Trade P&L in-place on every incoming tick (Live accounts)
+    if (typeof updateDemoLivePnL === 'function' && !(typeof replayState !== 'undefined' && replayState.active)) {
+      const liveClose = parseFloat(candle.close || candle.c);
+      if (Number.isFinite(liveClose) && liveClose > 0) {
+        updateDemoLivePnL(sym, liveClose);
+      }
+    }
+
+    // If candle belongs to the currently active chart symbol & timeframe, push to Vela in real-time (paused during Replay)!
+    if (sym === state.selectedSymbol && tf === state.selectedTimeframe && !(typeof replayState !== 'undefined' && replayState.active)) {
       const bar = normalizeCandleBar(candle);
       if (Number.isFinite(bar.time) && bar.time > 0) {
-        updatePriceDisplay(bar.close, bar.time);
+        updatePriceDisplay(bar.close, bar.time, bar);
         if (
           state.velaLiveSub &&
           state.velaLiveSub.symbol === sym &&
@@ -2931,6 +3007,8 @@ function handleWSMessage(msg) {
     }
   } else if (msg.type === 'alert') {
     handleIncomingAlert(msg.data || msg);
+  } else if (msg.type === 'demo_update') {
+    if (typeof handleDemoWSUpdate === 'function') handleDemoWSUpdate(msg.data);
   } else if (msg.type === 'chart_state') {
     const payload = msg.data;
     if (payload && payload.symbol === CHART_LAYOUT_KEY) {
@@ -3462,3 +3540,156 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }, 10000);
 });
+
+// ==============================================================================
+// FULL-SCREEN CHART TOGGLE & DRAGGABLE SIDE PANE RESIZER
+// ==============================================================================
+const SIDE_PANE_WIDTH_KEY = 'safar_side_pane_width';
+const SIDE_PANE_MIN_WIDTH = 240;
+const SIDE_PANE_MAX_WIDTH = 720;
+
+function resizeVelaChartSoon() {
+  requestAnimationFrame(() => {
+    if (state.chart && typeof state.chart.resize === 'function') {
+      state.chart.resize();
+    }
+  });
+}
+
+function toggleChartFullscreen(forceState) {
+  const view = document.getElementById('view-chart');
+  const btn = document.getElementById('chart-fullscreen-btn');
+  if (!view) return;
+
+  const willEnter = typeof forceState === 'boolean'
+    ? forceState
+    : !view.classList.contains('chart-fullscreen');
+
+  // If entering fullscreen from another tab, switch to chart first
+  if (willEnter && state.activeTab !== 'chart' && typeof switchTab === 'function') {
+    switchTab('chart');
+  }
+
+  view.classList.toggle('chart-fullscreen', willEnter);
+  document.body.classList.toggle('chart-is-fullscreen', willEnter);
+  if (btn) {
+    btn.classList.toggle('active', willEnter);
+    btn.textContent = willEnter ? '✕ Exit Full' : '⛶ Full Screen';
+    btn.title = willEnter ? 'Exit Full Screen (Esc)' : 'Full Screen Chart (Esc to exit)';
+  }
+
+  // Trigger native resize cleanly across the transition
+  resizeVelaChartSoon();
+  setTimeout(resizeVelaChartSoon, 120);
+}
+
+function getSavedSidePaneWidth() {
+  try {
+    const raw = Number(localStorage.getItem(SIDE_PANE_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= SIDE_PANE_MIN_WIDTH) {
+      return Math.min(raw, Math.min(SIDE_PANE_MAX_WIDTH, window.innerWidth - 320));
+    }
+  } catch (_) {}
+  return null;
+}
+
+function applySavedSidePaneWidth() {
+  const paneEl = document.getElementById('chart-side-pane');
+  if (!paneEl || !paneEl.classList.contains('open')) return;
+  const saved = getSavedSidePaneWidth();
+  if (saved) {
+    paneEl.style.width = `${saved}px`;
+  } else {
+    paneEl.style.width = '';
+  }
+}
+
+function initChartPaneResizerAndShortcuts() {
+  const resizer = document.getElementById('side-pane-resizer');
+  const paneEl = document.getElementById('chart-side-pane');
+  if (resizer && paneEl) {
+    // Sync initial visibility when side pane starts open
+    resizer.classList.toggle('visible', paneEl.classList.contains('open'));
+    if (paneEl.classList.contains('open')) {
+      applySavedSidePaneWidth();
+    }
+
+    let dragging = false;
+    let startX = 0;
+    let startWidth = 0;
+    let rafId = null;
+
+    resizer.addEventListener('pointerdown', (e) => {
+      if (!paneEl.classList.contains('open')) return;
+      dragging = true;
+      startX = e.clientX;
+      startWidth = paneEl.getBoundingClientRect().width;
+      resizer.classList.add('dragging');
+      document.body.classList.add('is-resizing-pane');
+      resizer.setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+    });
+
+    const onMove = (e) => {
+      if (!dragging) return;
+      const dx = startX - e.clientX; // dragging left widens the right-side pane
+      const maxW = Math.max(SIDE_PANE_MIN_WIDTH, Math.min(SIDE_PANE_MAX_WIDTH, window.innerWidth - 320));
+      const nextW = Math.min(maxW, Math.max(SIDE_PANE_MIN_WIDTH, Math.round(startWidth + dx)));
+      paneEl.style.width = `${nextW}px`;
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (state.chart && typeof state.chart.resize === 'function') {
+            state.chart.resize();
+          }
+        });
+      }
+    };
+
+    const onUp = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove('dragging');
+      document.body.classList.remove('is-resizing-pane');
+      resizer.releasePointerCapture?.(e.pointerId);
+      const finalWidth = Math.round(paneEl.getBoundingClientRect().width);
+      if (finalWidth >= SIDE_PANE_MIN_WIDTH) {
+        try { localStorage.setItem(SIDE_PANE_WIDTH_KEY, String(finalWidth)); } catch (_) {}
+      }
+      resizeVelaChartSoon();
+    };
+
+    resizer.addEventListener('pointermove', onMove);
+    resizer.addEventListener('pointerup', onUp);
+    resizer.addEventListener('pointercancel', onUp);
+
+    // Double-click resets width to CSS default
+    resizer.addEventListener('dblclick', () => {
+      try { localStorage.removeItem(SIDE_PANE_WIDTH_KEY); } catch (_) {}
+      paneEl.style.width = '';
+      resizeVelaChartSoon();
+    });
+  }
+
+  // Exit full screen with Escape (when not focused inside an open modal)
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const view = document.getElementById('view-chart');
+    if (!view || !view.classList.contains('chart-fullscreen')) return;
+    const anyModalOpen = Array.from(document.querySelectorAll('.modal-backdrop'))
+      .some(m => m.style.display && m.style.display !== 'none');
+    if (!anyModalOpen) {
+      toggleChartFullscreen(false);
+    }
+  });
+
+  // Also resize Vela chart whenever the window or browser fullscreen changes
+  window.addEventListener('resize', resizeVelaChartSoon);
+  document.addEventListener('fullscreenchange', resizeVelaChartSoon);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initChartPaneResizerAndShortcuts);
+} else {
+  initChartPaneResizerAndShortcuts();
+}

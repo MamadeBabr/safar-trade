@@ -192,6 +192,14 @@ func main() {
 	priceAlertHandler := handler.NewPriceAlertHandler(priceAlertService)
 	indicatorHandler := handler.NewIndicatorHandler(tfRepo)
 
+	// Demo Trading domain (token-gated, up to 7 days, leveraged paper trading)
+	demoRepo := repository.NewDemoRepository(dbPool)
+	demoService := service.NewDemoService(demoRepo, logger)
+	if err := demoService.LoadActive(ctx); err != nil {
+		logger.Warn("failed to load active demo positions & orders on startup", slog.Any("error", err))
+	}
+	demoHandler := handler.NewDemoHandler(demoService)
+
 	// WebSocket Real-time Hub & Streaming Handler
 	wsHub := ws.NewHub(logger)
 	go wsHub.Run(ctx)
@@ -223,6 +231,18 @@ func main() {
 			},
 		}
 		wsHub.SendToUser(alert.UserID, ws.NewServerEvent("alert", "alerts", payload, ""))
+	})
+	demoService.SetNotifier(func(userID int64, eventType, title, message string, meta map[string]any) {
+		payload := ws.AlertPayload{
+			ID:        fmt.Sprintf("demo-%d", time.Now().UnixNano()),
+			Level:     "info",
+			Title:     title,
+			Message:   message,
+			Category:  "demo_trading",
+			Timestamp: time.Now().UnixMilli(),
+			Metadata:  meta,
+		}
+		wsHub.SendToUser(userID, ws.NewServerEvent(eventType, "alerts", payload, message))
 	})
 	wsHub.SetChartStateHandlers(
 		func(ctx context.Context, userID int64, symbol string) (any, error) {
@@ -328,6 +348,7 @@ func main() {
 	chartStateHandler.RegisterRoutes(api, humaAuthMW)
 	watchlistHandler.RegisterRoutes(api, humaAuthMW)
 	priceAlertHandler.RegisterRoutes(api, humaAuthMW)
+	demoHandler.RegisterRoutes(api, humaAuthMW)
 	indicatorHandler.RegisterRoutes(api, humaSubMW)
 	aiHandler.RegisterRoutes(api, humaAuthMW)
 
@@ -392,6 +413,21 @@ func main() {
 				},
 			})
 		}
+		jobs = append(jobs, scheduler.Job{
+			Name:     "demo-expiry",
+			Interval: 1 * time.Minute,
+			Run: func(ctx context.Context) (scheduler.JobResult, error) {
+				start := time.Now()
+				expired, err := demoService.ExpireDueAccounts(ctx)
+				if err != nil {
+					return scheduler.JobResult{}, err
+				}
+				return scheduler.JobResult{
+					ItemsSaved: expired,
+					DurationMs: time.Since(start).Milliseconds(),
+				}, nil
+			},
+		})
 		sched = scheduler.NewScheduler(logger, jobs...)
 		sched.Start(ctx)
 	}
@@ -427,10 +463,13 @@ func main() {
 		tfProcessor = tfCandle.NewProcessor(tfRepo, redisClient, logger, cfg.BinanceFlushInterval)
 		tfProcessor.Start(ctx)
 
-		// Register listener: each candle update updates in-memory timeframe bars & Redis, evaluates price alerts, and broadcasts live tick
+		// Register listener: each candle update updates in-memory timeframe bars & Redis, evaluates price alerts & demo positions, and broadcasts live tick
 		binanceCollector.RegisterCandleListener(func(candle *model.Candle) {
 			if closeVal, err := strconv.ParseFloat(candle.Close, 64); err == nil && closeVal > 0 {
 				priceAlertService.CheckPrice(candle.Symbol, closeVal)
+				lowVal, _ := strconv.ParseFloat(candle.Low, 64)
+				highVal, _ := strconv.ParseFloat(candle.High, 64)
+				demoService.EvaluatePrice(candle.Symbol, lowVal, highVal, closeVal)
 			}
 			tfProcessor.Process(candle)
 			wsHub.BroadcastCandle(candle.Symbol, "1m", ws.CandlePayload{

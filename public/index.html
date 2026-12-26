@@ -141,9 +141,6 @@
               >
               <div id="chart-symbol-search-results" class="symbol-search-results" style="display:none;"></div>
             </div>
-            <div id="chart-price-display" class="chart-price-display">
-              <span id="chart-price-val" class="price-val">--</span>
-            </div>
           </div>
 
           <!-- Timeframe & Bar Controls -->
@@ -158,22 +155,27 @@
               <button class="tf-btn" data-tf="1d" onclick="setTimeframe('1d')">1D</button>
             </div>
 
-            <div class="countback-wrap">
-              <label for="chart-countback">Bars:</label>
-              <select id="chart-countback" class="select-dropdown-sm" onchange="setCountback(this.value)">
-                <option value="30">30</option>
-                <option value="50">50</option>
-                <option value="100" selected>100</option>
-                <option value="300">300</option>
-                <option value="500">500</option>
-              </select>
-            </div>
-
             <button type="button" class="btn btn-sm btn-outline" onclick="openPriceAlertModal()">🔔 Alert</button>
             <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span id="indicators-count-badge" class="badge badge-neutral" style="display:none; margin-left:4px;">0</span></button>
-            <button type="button" class="btn btn-sm btn-outline ai-copilot-btn" onclick="openAICopilotModal()">✨ AI Copilot</button>
-            <button class="btn btn-sm btn-primary" onclick="loadCandleHistory()">Fetch Candles</button>
+            <button type="button" id="replay-toggle-btn" class="btn btn-sm btn-outline" onclick="toggleReplayMode()">⏪ Replay</button>
+            <button type="button" id="chart-fullscreen-btn" class="btn btn-sm btn-outline" title="Full Screen Chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶ Full Screen</button>
           </div>
+        </div>
+
+        <!-- Replay Toolbar (visible only in Replay Mode) -->
+        <div id="replay-toolbar" class="replay-toolbar" style="display:none;">
+          <span class="badge badge-warning">⏪ REPLAY MODE</span>
+          <button type="button" id="replay-play-btn" class="btn btn-xs btn-primary" onclick="toggleReplayPlay()">▶ Play</button>
+          <button type="button" class="btn btn-xs btn-outline" onclick="stepReplayForward()">⏭ Step +1</button>
+          <select class="select-dropdown-sm" onchange="setReplaySpeed(this.value)" aria-label="Replay speed">
+            <option value="1200">0.5x</option>
+            <option value="800" selected>1x</option>
+            <option value="400">2x</option>
+            <option value="180">5x</option>
+            <option value="80">10x</option>
+          </select>
+          <span id="replay-progress-label" class="font-mono replay-progress">Bar 0 / 0</span>
+          <button type="button" class="btn btn-xs btn-danger-outline" style="margin-left:auto;" onclick="stopReplayMode()">Exit Replay</button>
         </div>
 
         <!-- Chart + Toggleable Right Side Pane (Watchlist & Economic Events) -->
@@ -183,6 +185,8 @@
             <div id="chart-loader" class="chart-loader" style="display:none;">Loading Candles...</div>
           </div>
 
+          <div id="side-pane-resizer" class="side-pane-resizer" title="Drag to resize side pane (double-click to reset)" role="separator" aria-orientation="vertical" aria-label="Resize side pane"></div>
+
           <aside id="chart-side-pane" class="chart-side-pane open">
             <!-- Side Pane: Watchlist -->
             <div id="side-pane-watchlist" class="side-pane-view active">
@@ -191,6 +195,19 @@
                 <div class="side-pane-actions">
                   <button type="button" class="side-icon-btn" title="Add symbol" onclick="toggleSideWatchlistAdd()">＋</button>
                   <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+
+              <div id="chart-price-display" class="wl-live-price-bar">
+                <div class="wl-live-top-row">
+                  <span id="side-wl-live-symbol" class="wl-live-symbol">BTCUSDT</span>
+                  <span id="chart-price-val" class="price-val font-mono">--</span>
+                </div>
+                <div id="wl-live-ohlc" class="wl-live-ohlc font-mono">
+                  <span><em>Open</em> <b id="wl-ohlc-o">--</b></span>
+                  <span><em>High</em> <b id="wl-ohlc-h" class="text-green">--</b></span>
+                  <span><em>Low</em> <b id="wl-ohlc-l" class="text-red">--</b></span>
+                  <span><em>Close</em> <b id="wl-ohlc-c">--</b></span>
                 </div>
               </div>
 
@@ -282,6 +299,55 @@
                 <div class="side-empty">No notes for this ticker yet.</div>
               </div>
             </div>
+            <!-- Side Pane: Glossary (Two-view drill-down: Browse -> Focus Study) -->
+            <div id="side-pane-glossary" class="side-pane-view">
+              <div class="side-pane-header">
+                <span class="side-pane-title">📚 Glossary</span>
+                <div class="side-pane-actions">
+                  <button type="button" class="side-icon-btn" title="Refresh live values" onclick="fetchGlossaryLiveValues()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+
+              <!-- View 1: Browse List -->
+              <div id="glossary-browse-view" class="glossary-pane-view active">
+                <div class="glossary-browse-top">
+                  <input type="text" id="glossary-search-input" class="form-control side-glossary-search" placeholder="Search indicators &amp; patterns..." oninput="renderGlossaryModal()" autocomplete="off">
+                  <div class="glossary-filters side-glossary-filters">
+                    <button type="button" class="glossary-filter-btn active" data-filter="all" onclick="setGlossaryFilter('all')">All</button>
+                    <button type="button" class="glossary-filter-btn" data-filter="indicator" onclick="setGlossaryFilter('indicator')">Indicators</button>
+                    <button type="button" class="glossary-filter-btn" data-filter="pattern" onclick="setGlossaryFilter('pattern')">Patterns</button>
+                  </div>
+                  <div id="glossary-count-label" class="glossary-count-label"></div>
+                </div>
+                <div id="glossary-list" class="glossary-browse-list"></div>
+              </div>
+
+              <!-- View 2: Focused Study -->
+              <div id="glossary-focus-view" class="glossary-pane-view">
+                <div class="glossary-focus-nav">
+                  <button type="button" class="glossary-back-btn" onclick="showGlossaryBrowse()">← All Studies</button>
+                  <div class="glossary-step-btns">
+                    <button type="button" class="side-icon-btn" title="Previous study" onclick="stepGlossaryStudy(-1)">‹</button>
+                    <span id="glossary-step-index" class="glossary-step-index font-mono">1 / 16</span>
+                    <button type="button" class="side-icon-btn" title="Next study" onclick="stepGlossaryStudy(1)">›</button>
+                  </div>
+                </div>
+                <div id="glossary-detail" class="glossary-focus-scroll"></div>
+              </div>
+            </div>
+
+            <!-- Side Pane: Demo Trade -->
+            <div id="side-pane-demo" class="side-pane-view">
+              <div class="side-pane-header">
+                <span class="side-pane-title">🧪 Demo Trade</span>
+                <div class="side-pane-actions">
+                  <button type="button" class="side-icon-btn" title="Refresh demo" onclick="refreshDemoSummary()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                </div>
+              </div>
+              <div id="side-demo-body" class="side-pane-scroll side-demo-body"></div>
+            </div>
           </aside>
 
           <!-- Vertical Icon Rail -->
@@ -289,11 +355,17 @@
             <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Watchlist" onclick="toggleChartSidePane('watchlist')">
               <span aria-hidden="true">☰</span>
             </button>
+            <button type="button" id="rail-btn-demo" class="rail-btn" title="Demo Trading (Leveraged)" onclick="toggleChartSidePane('demo')">
+              <span aria-hidden="true">🧪</span>
+            </button>
             <button type="button" id="rail-btn-events" class="rail-btn" title="Economic Events" onclick="toggleChartSidePane('events')">
               <span aria-hidden="true">📅</span>
             </button>
             <button type="button" id="rail-btn-notes" class="rail-btn" title="Ticker Notes" onclick="toggleChartSidePane('notes')">
               <span aria-hidden="true">📝</span>
+            </button>
+            <button type="button" id="rail-btn-glossary" class="rail-btn" title="Indicator &amp; Pattern Glossary" onclick="toggleChartSidePane('glossary')">
+              <span aria-hidden="true">📚</span>
             </button>
             <button type="button" id="rail-btn-ai" class="rail-btn rail-btn-ai" title="AI Copilot" onclick="toggleChartSidePane('ai')">
               <span aria-hidden="true">✨</span>
@@ -301,30 +373,6 @@
           </div>
         </div>
 
-        <!-- Detailed OHLCV Data Table -->
-        <div class="ohlcv-table-container">
-          <div class="table-title-bar">
-            <h3>Historical Data Records</h3>
-            <span id="candles-record-count" class="badge badge-neutral">0 bars</span>
-          </div>
-          <div class="table-scroll">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Timestamp (UTC)</th>
-                  <th>Open</th>
-                  <th>High</th>
-                  <th>Low</th>
-                  <th>Close</th>
-                  <th>Volume</th>
-                </tr>
-              </thead>
-              <tbody id="candles-table-body">
-                <tr><td colspan="6" class="text-center text-muted">Select a symbol and timeframe to load candle records.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
       </section>
 
       <!-- TAB 3: Subscriptions & Packages -->
@@ -639,5 +687,7 @@
   </div>
 
   <script src="app.js"></script>
+  <script src="glossary.js"></script>
+  <script src="demo-trade.js"></script>
 </body>
 </html>
