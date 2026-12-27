@@ -7,10 +7,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: server-postgres123
       POSTGRES_DB: safar_trade
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -23,12 +23,13 @@ services:
     image: redis:7-alpine
     container_name: safar_trade_redis
     restart: unless-stopped
+    command: ["redis-server", "--requirepass", "server-redis123"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redisdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=server-redis123 redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 5
