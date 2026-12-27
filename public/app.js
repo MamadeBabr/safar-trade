@@ -1584,7 +1584,12 @@ async function loadCandleHistory() {
       await state.chart.setMarket({
         symbol: `safar:${symbol}`,
         timeframe: velaTf,
-        bars: Math.max(Number(countback) || 200, 200),
+        bars: 50000,
+        history: {
+          mode: 'paged',
+          pageBars: Math.min(Math.max(Number(countback) || 500, 200), 1000),
+          edgeBars: 50,
+        },
       });
     } else if (typeof state.chart.ready === 'function') {
       await state.chart.ready();
