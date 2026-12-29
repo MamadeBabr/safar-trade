@@ -1,0 +1,7 @@
+node_modules
+examples
+tests
+BTCUSDT_1d.csv
+README.md
+.git
+.env

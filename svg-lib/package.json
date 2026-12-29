@@ -1,0 +1,33 @@
+{
+  "name": "vela-svg-chart",
+  "version": "0.1.0",
+  "description": "Zero-DOM, ultra-low-resource TradingView/Vela-style SVG candlestick chart generator for TypeScript and Bun.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./csv": "./src/data/csv.ts",
+    "./themes": "./src/themes.ts",
+    "./raster": "./src/raster.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "generate": "bun run examples/generate.ts",
+    "serve": "bun run src/server.ts"
+  },
+  "keywords": [
+    "svg",
+    "candlestick",
+    "chart",
+    "tradingview",
+    "vela",
+    "ohlcv",
+    "zero-dom",
+    "bun"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}

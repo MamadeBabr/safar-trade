@@ -24,3 +24,7 @@ coverage.html
 # Operating System files
 .DS_Store
 Thumbs.db
+
+#node_modules
+node_modules/
+examples/

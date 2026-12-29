@@ -1,0 +1,14 @@
+services:
+  chart-api:
+    build: .
+    container_name: chart-api
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 5005
+    networks:
+      - safar-net
+
+networks:
+  safar-net:
+    external: true
