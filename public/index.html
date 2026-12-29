@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -11,9 +12,10 @@
   <!-- Self-hosted Vela Charts (Apache-2.0, zero external CDN requests) -->
   <script src="vendor/vela.global.min.js"></script>
 </head>
+
 <body>
   <div id="app" class="app-container">
-    
+
     <!-- Top Navigation Bar -->
     <header class="top-nav">
       <div class="nav-brand">
@@ -70,7 +72,8 @@
       <div class="banner-content">
         <span class="banner-icon">🔒</span>
         <div class="banner-info">
-          <strong>Subscription Required:</strong> Real-time streaming and candlestick history are reserved for active subscribers.
+          <strong>Subscription Required:</strong> Real-time streaming and candlestick history are reserved for active
+          subscribers.
         </div>
         <button class="btn btn-sm btn-primary" onclick="switchTab('subscriptions')">View Plans & Upgrade</button>
       </div>
@@ -96,20 +99,15 @@
         <form class="watchlist-bar" onsubmit="handleAddWatchlistSymbol(event)">
           <div class="watchlist-add-group">
             <span class="watchlist-search-icon" aria-hidden="true">＋</span>
-            <input
-              type="text"
-              id="watchlist-add-input"
-              class="watchlist-input"
-              list="watchlist-symbol-options"
-              placeholder="Add symbol (e.g. BTCUSDT, SOLUSDT, PEPEUSDT)..."
-              autocomplete="off"
-            >
+            <input type="text" id="watchlist-add-input" class="watchlist-input" list="watchlist-symbol-options"
+              placeholder="Add symbol (e.g. BTCUSDT, SOLUSDT, PEPEUSDT)..." autocomplete="off">
             <datalist id="watchlist-symbol-options"></datalist>
             <button type="submit" class="btn btn-primary btn-sm watchlist-add-btn">Add Symbol</button>
           </div>
           <div class="watchlist-bar-right">
             <span class="watchlist-hint">Click any card to open its chart</span>
-            <button type="button" id="watchlist-reset-btn" class="btn btn-outline btn-xs" style="display: none;" onclick="resetWatchlistToDefault()">Reset Default</button>
+            <button type="button" id="watchlist-reset-btn" class="btn btn-outline btn-xs" style="display: none;"
+              onclick="resetWatchlistToDefault()">Reset Default</button>
           </div>
         </form>
 
@@ -129,16 +127,10 @@
               </select>
             </div>
             <div class="chart-symbol-search-wrap">
-              <input
-                type="text"
-                id="chart-symbol-search"
-                class="form-control chart-symbol-search-input"
-                placeholder="🔍 Search symbol (e.g. BTC, FUTURES)..."
-                autocomplete="off"
-                onfocus="renderSymbolSearchResults(this.value)"
-                oninput="renderSymbolSearchResults(this.value)"
-                onkeydown="handleSymbolSearchKeydown(event)"
-              >
+              <input type="text" id="chart-symbol-search" class="form-control chart-symbol-search-input"
+                placeholder="🔍 Search symbol (e.g. BTC, FUTURES)..." autocomplete="off"
+                onfocus="renderSymbolSearchResults(this.value)" oninput="renderSymbolSearchResults(this.value)"
+                onkeydown="handleSymbolSearchKeydown(event)">
               <div id="chart-symbol-search-results" class="symbol-search-results" style="display:none;"></div>
             </div>
           </div>
@@ -156,16 +148,21 @@
             </div>
 
             <button type="button" class="btn btn-sm btn-outline" onclick="openPriceAlertModal()">🔔 Alert</button>
-            <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span id="indicators-count-badge" class="badge badge-neutral" style="display:none; margin-left:4px;">0</span></button>
-            <button type="button" id="replay-toggle-btn" class="btn btn-sm btn-outline" onclick="toggleReplayMode()">⏪ Replay</button>
-            <button type="button" id="chart-fullscreen-btn" class="btn btn-sm btn-outline" title="Full Screen Chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶ Full Screen</button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span
+                id="indicators-count-badge" class="badge badge-neutral"
+                style="display:none; margin-left:4px;">0</span></button>
+            <button type="button" id="replay-toggle-btn" class="btn btn-sm btn-outline" onclick="toggleReplayMode()">⏪
+              Replay</button>
+            <button type="button" id="chart-fullscreen-btn" class="btn btn-sm btn-outline"
+              title="Full Screen Chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶ Full Screen</button>
           </div>
         </div>
 
         <!-- Replay Toolbar (visible only in Replay Mode) -->
         <div id="replay-toolbar" class="replay-toolbar" style="display:none;">
           <span class="badge badge-warning">⏪ REPLAY MODE</span>
-          <button type="button" id="replay-play-btn" class="btn btn-xs btn-primary" onclick="toggleReplayPlay()">▶ Play</button>
+          <button type="button" id="replay-play-btn" class="btn btn-xs btn-primary" onclick="toggleReplayPlay()">▶
+            Play</button>
           <button type="button" class="btn btn-xs btn-outline" onclick="stepReplayForward()">⏭ Step +1</button>
           <select class="select-dropdown-sm" onchange="setReplaySpeed(this.value)" aria-label="Replay speed">
             <option value="1200">0.5x</option>
@@ -175,7 +172,8 @@
             <option value="80">10x</option>
           </select>
           <span id="replay-progress-label" class="font-mono replay-progress">Bar 0 / 0</span>
-          <button type="button" class="btn btn-xs btn-danger-outline" style="margin-left:auto;" onclick="stopReplayMode()">Exit Replay</button>
+          <button type="button" class="btn btn-xs btn-danger-outline" style="margin-left:auto;"
+            onclick="stopReplayMode()">Exit Replay</button>
         </div>
 
         <!-- Chart + Toggleable Right Side Pane (Watchlist & Economic Events) -->
@@ -185,7 +183,8 @@
             <div id="chart-loader" class="chart-loader" style="display:none;">Loading Candles...</div>
           </div>
 
-          <div id="side-pane-resizer" class="side-pane-resizer" title="Drag to resize side pane (double-click to reset)" role="separator" aria-orientation="vertical" aria-label="Resize side pane"></div>
+          <div id="side-pane-resizer" class="side-pane-resizer" title="Drag to resize side pane (double-click to reset)"
+            role="separator" aria-orientation="vertical" aria-label="Resize side pane"></div>
 
           <aside id="chart-side-pane" class="chart-side-pane open">
             <!-- Side Pane: Watchlist -->
@@ -193,8 +192,10 @@
               <div class="side-pane-header">
                 <span class="side-pane-title">Watchlist</span>
                 <div class="side-pane-actions">
-                  <button type="button" class="side-icon-btn" title="Add symbol" onclick="toggleSideWatchlistAdd()">＋</button>
-                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                  <button type="button" class="side-icon-btn" title="Add symbol"
+                    onclick="toggleSideWatchlistAdd()">＋</button>
+                  <button type="button" class="side-icon-btn" title="Close pane"
+                    onclick="toggleChartSidePane(null)">×</button>
                 </div>
               </div>
 
@@ -211,15 +212,10 @@
                 </div>
               </div>
 
-              <form id="side-watchlist-add-form" class="side-wl-add-form" style="display:none;" onsubmit="handleSideWatchlistAdd(event)">
-                <input
-                  type="text"
-                  id="side-watchlist-add-input"
-                  class="form-control side-wl-add-input"
-                  list="watchlist-symbol-options"
-                  placeholder="Add symbol (e.g. ETHUSDT)"
-                  autocomplete="off"
-                >
+              <form id="side-watchlist-add-form" class="side-wl-add-form" style="display:none;"
+                onsubmit="handleSideWatchlistAdd(event)">
+                <input type="text" id="side-watchlist-add-input" class="form-control side-wl-add-input"
+                  list="watchlist-symbol-options" placeholder="Add symbol (e.g. ETHUSDT)" autocomplete="off">
                 <button type="submit" class="btn btn-xs btn-primary">Add</button>
               </form>
 
@@ -238,9 +234,12 @@
               <div class="side-pane-header">
                 <span class="side-pane-title">Economic Events</span>
                 <div class="side-pane-actions">
-                  <button type="button" id="side-events-high-btn" class="side-pill-btn" title="High importance only" onclick="toggleSideEventsHighOnly()">High</button>
-                  <button type="button" class="side-icon-btn" title="Refresh events" onclick="loadEconomicEvents()">↻</button>
-                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                  <button type="button" id="side-events-high-btn" class="side-pill-btn" title="High importance only"
+                    onclick="toggleSideEventsHighOnly()">High</button>
+                  <button type="button" class="side-icon-btn" title="Refresh events"
+                    onclick="loadEconomicEvents()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane"
+                    onclick="toggleChartSidePane(null)">×</button>
                 </div>
               </div>
 
@@ -254,24 +253,22 @@
               <div class="side-pane-header">
                 <span class="side-pane-title">✨ AI Copilot</span>
                 <div class="side-pane-actions">
-                  <button type="button" class="side-pill-btn" title="Undo last AI drawing action" onclick="undoLastAIDrawings()">↩ Undo</button>
-                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                  <button type="button" class="side-pill-btn" title="Undo last AI drawing action"
+                    onclick="undoLastAIDrawings()">↩ Undo</button>
+                  <button type="button" class="side-icon-btn" title="Close pane"
+                    onclick="toggleChartSidePane(null)">×</button>
                 </div>
               </div>
 
               <div id="ai-chat-messages" class="ai-chat-messages side-ai-messages">
-                <div class="ai-msg ai-msg-assistant">Ask me to analyze the current chart, add indicators (RSI, MACD, EMA, Bollinger Bands…), mark support/resistance lines, or switch timeframes.</div>
+                <div class="ai-msg ai-msg-assistant">Ask me to analyze the current chart, add indicators (RSI, MACD,
+                  EMA, Bollinger Bands…), mark support/resistance lines, or switch timeframes.</div>
               </div>
 
               <form id="ai-chat-form" class="ai-chat-form side-ai-form" onsubmit="handleAIChatSubmit(event)">
-                <textarea
-                  id="ai-chat-input"
-                  class="form-control side-ai-input"
-                  rows="2"
-                  placeholder="Ask AI (Enter to send)..."
-                  required
-                  onkeydown="if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); this.form.requestSubmit(); }"
-                ></textarea>
+                <textarea id="ai-chat-input" class="form-control side-ai-input" rows="2"
+                  placeholder="Ask AI (Enter to send)..." required
+                  onkeydown="if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); this.form.requestSubmit(); }"></textarea>
                 <button type="submit" id="ai-chat-send-btn" class="btn btn-primary btn-sm">Send</button>
               </form>
             </div>
@@ -285,14 +282,18 @@
                 </div>
                 <div class="side-pane-actions">
                   <button type="button" class="side-icon-btn" title="Refresh notes" onclick="loadNotes()">↻</button>
-                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                  <button type="button" class="side-icon-btn" title="Close pane"
+                    onclick="toggleChartSidePane(null)">×</button>
                 </div>
               </div>
 
               <form id="side-note-form" class="side-note-form" onsubmit="handleSideNoteSubmit(event)">
-                <input type="text" id="side-note-title" class="form-control side-note-input" placeholder="Note title..." maxlength="255" required>
-                <textarea id="side-note-content" class="form-control side-note-textarea" rows="3" placeholder="Write thesis, levels, or reminders for this ticker..." required></textarea>
-                <button type="submit" id="side-note-submit-btn" class="btn btn-primary btn-xs btn-block">Save Note for Ticker</button>
+                <input type="text" id="side-note-title" class="form-control side-note-input" placeholder="Note title..."
+                  maxlength="255" required>
+                <textarea id="side-note-content" class="form-control side-note-textarea" rows="3"
+                  placeholder="Write thesis, levels, or reminders for this ticker..." required></textarea>
+                <button type="submit" id="side-note-submit-btn" class="btn btn-primary btn-xs btn-block">Save Note for
+                  Ticker</button>
               </form>
 
               <div id="side-notes-body" class="side-pane-scroll">
@@ -304,19 +305,26 @@
               <div class="side-pane-header">
                 <span class="side-pane-title">📚 Glossary</span>
                 <div class="side-pane-actions">
-                  <button type="button" class="side-icon-btn" title="Refresh live values" onclick="fetchGlossaryLiveValues()">↻</button>
-                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                  <button type="button" class="side-icon-btn" title="Refresh live values"
+                    onclick="fetchGlossaryLiveValues()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane"
+                    onclick="toggleChartSidePane(null)">×</button>
                 </div>
               </div>
 
               <!-- View 1: Browse List -->
               <div id="glossary-browse-view" class="glossary-pane-view active">
                 <div class="glossary-browse-top">
-                  <input type="text" id="glossary-search-input" class="form-control side-glossary-search" placeholder="Search indicators &amp; patterns..." oninput="renderGlossaryModal()" autocomplete="off">
+                  <input type="text" id="glossary-search-input" class="form-control side-glossary-search"
+                    placeholder="Search indicators &amp; patterns..." oninput="renderGlossaryModal()"
+                    autocomplete="off">
                   <div class="glossary-filters side-glossary-filters">
-                    <button type="button" class="glossary-filter-btn active" data-filter="all" onclick="setGlossaryFilter('all')">All</button>
-                    <button type="button" class="glossary-filter-btn" data-filter="indicator" onclick="setGlossaryFilter('indicator')">Indicators</button>
-                    <button type="button" class="glossary-filter-btn" data-filter="pattern" onclick="setGlossaryFilter('pattern')">Patterns</button>
+                    <button type="button" class="glossary-filter-btn active" data-filter="all"
+                      onclick="setGlossaryFilter('all')">All</button>
+                    <button type="button" class="glossary-filter-btn" data-filter="indicator"
+                      onclick="setGlossaryFilter('indicator')">Indicators</button>
+                    <button type="button" class="glossary-filter-btn" data-filter="pattern"
+                      onclick="setGlossaryFilter('pattern')">Patterns</button>
                   </div>
                   <div id="glossary-count-label" class="glossary-count-label"></div>
                 </div>
@@ -328,9 +336,11 @@
                 <div class="glossary-focus-nav">
                   <button type="button" class="glossary-back-btn" onclick="showGlossaryBrowse()">← All Studies</button>
                   <div class="glossary-step-btns">
-                    <button type="button" class="side-icon-btn" title="Previous study" onclick="stepGlossaryStudy(-1)">‹</button>
+                    <button type="button" class="side-icon-btn" title="Previous study"
+                      onclick="stepGlossaryStudy(-1)">‹</button>
                     <span id="glossary-step-index" class="glossary-step-index font-mono">1 / 16</span>
-                    <button type="button" class="side-icon-btn" title="Next study" onclick="stepGlossaryStudy(1)">›</button>
+                    <button type="button" class="side-icon-btn" title="Next study"
+                      onclick="stepGlossaryStudy(1)">›</button>
                   </div>
                 </div>
                 <div id="glossary-detail" class="glossary-focus-scroll"></div>
@@ -342,8 +352,10 @@
               <div class="side-pane-header">
                 <span class="side-pane-title">🧪 Demo Trade</span>
                 <div class="side-pane-actions">
-                  <button type="button" class="side-icon-btn" title="Refresh demo" onclick="refreshDemoSummary()">↻</button>
-                  <button type="button" class="side-icon-btn" title="Close pane" onclick="toggleChartSidePane(null)">×</button>
+                  <button type="button" class="side-icon-btn" title="Refresh demo"
+                    onclick="refreshDemoSummary()">↻</button>
+                  <button type="button" class="side-icon-btn" title="Close pane"
+                    onclick="toggleChartSidePane(null)">×</button>
                 </div>
               </div>
               <div id="side-demo-body" class="side-pane-scroll side-demo-body"></div>
@@ -352,22 +364,28 @@
 
           <!-- Vertical Icon Rail -->
           <div class="chart-icon-rail" aria-label="Side panels">
-            <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Watchlist" onclick="toggleChartSidePane('watchlist')">
+            <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Watchlist"
+              onclick="toggleChartSidePane('watchlist')">
               <span aria-hidden="true">☰</span>
             </button>
-            <button type="button" id="rail-btn-demo" class="rail-btn" title="Demo Trading (Leveraged)" onclick="toggleChartSidePane('demo')">
+            <button type="button" id="rail-btn-demo" class="rail-btn" title="Demo Trading (Leveraged)"
+              onclick="toggleChartSidePane('demo')">
               <span aria-hidden="true">🧪</span>
             </button>
-            <button type="button" id="rail-btn-events" class="rail-btn" title="Economic Events" onclick="toggleChartSidePane('events')">
+            <button type="button" id="rail-btn-events" class="rail-btn" title="Economic Events"
+              onclick="toggleChartSidePane('events')">
               <span aria-hidden="true">📅</span>
             </button>
-            <button type="button" id="rail-btn-notes" class="rail-btn" title="Ticker Notes" onclick="toggleChartSidePane('notes')">
+            <button type="button" id="rail-btn-notes" class="rail-btn" title="Ticker Notes"
+              onclick="toggleChartSidePane('notes')">
               <span aria-hidden="true">📝</span>
             </button>
-            <button type="button" id="rail-btn-glossary" class="rail-btn" title="Indicator &amp; Pattern Glossary" onclick="toggleChartSidePane('glossary')">
+            <button type="button" id="rail-btn-glossary" class="rail-btn" title="Indicator &amp; Pattern Glossary"
+              onclick="toggleChartSidePane('glossary')">
               <span aria-hidden="true">📚</span>
             </button>
-            <button type="button" id="rail-btn-ai" class="rail-btn rail-btn-ai" title="AI Copilot" onclick="toggleChartSidePane('ai')">
+            <button type="button" id="rail-btn-ai" class="rail-btn rail-btn-ai" title="AI Copilot"
+              onclick="toggleChartSidePane('ai')">
               <span aria-hidden="true">✨</span>
             </button>
           </div>
@@ -412,19 +430,23 @@
           <div class="cal-nav-group">
             <button type="button" class="btn btn-outline btn-sm" onclick="goToEventsToday()">Today</button>
             <div class="cal-week-arrows">
-              <button type="button" class="cal-arrow-btn" onclick="shiftEventsWeek(-1)" title="Previous week" aria-label="Previous week">‹</button>
-              <button type="button" class="cal-arrow-btn" onclick="shiftEventsWeek(1)" title="Next week" aria-label="Next week">›</button>
+              <button type="button" class="cal-arrow-btn" onclick="shiftEventsWeek(-1)" title="Previous week"
+                aria-label="Previous week">‹</button>
+              <button type="button" class="cal-arrow-btn" onclick="shiftEventsWeek(1)" title="Next week"
+                aria-label="Next week">›</button>
             </div>
             <span id="events-date-range" class="cal-date-range">--</span>
           </div>
 
           <div class="cal-filters-group">
-            <button type="button" id="events-high-only-btn" class="cal-filter-btn" onclick="toggleHighImportanceEvents()" title="Show only high importance events">
+            <button type="button" id="events-high-only-btn" class="cal-filter-btn"
+              onclick="toggleHighImportanceEvents()" title="Show only high importance events">
               <span class="impact-bars high" aria-hidden="true"><span></span><span></span><span></span></span>
               <span>High Importance Only</span>
             </button>
 
-            <select id="events-country-filter" class="select-dropdown-sm cal-country-select" onchange="setEventsCountryFilter(this.value)">
+            <select id="events-country-filter" class="select-dropdown-sm cal-country-select"
+              onchange="setEventsCountryFilter(this.value)">
               <option value="all">All Economies</option>
             </select>
 
@@ -471,7 +493,9 @@
               </tr>
             </thead>
             <tbody id="trending-table-body">
-              <tr><td colspan="9" class="text-center text-muted">Loading trending tokens...</td></tr>
+              <tr>
+                <td colspan="9" class="text-center text-muted">Loading trending tokens...</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -493,7 +517,8 @@
 
         <div id="notes-auth-gate" class="notes-auth-gate" style="display: none;">
           <div class="empty-state">
-            <p><strong>Authentication Required:</strong> Please sign in to view, create, edit, and delete your notes.</p>
+            <p><strong>Authentication Required:</strong> Please sign in to view, create, edit, and delete your notes.
+            </p>
             <button class="btn btn-sm btn-primary mt-3" onclick="openAuthModal('login')">Sign In / Register</button>
           </div>
         </div>
@@ -503,21 +528,26 @@
           <div class="note-editor-card">
             <div class="note-editor-header">
               <h2 id="note-form-heading">Create Note</h2>
-              <button id="note-cancel-btn" type="button" class="btn btn-xs btn-outline" style="display: none;" onclick="resetNoteForm()">Cancel Edit</button>
+              <button id="note-cancel-btn" type="button" class="btn btn-xs btn-outline" style="display: none;"
+                onclick="resetNoteForm()">Cancel Edit</button>
             </div>
             <form id="note-form" onsubmit="handleNoteSubmit(event)">
               <input type="hidden" id="note-edit-id" value="">
               <div class="form-group">
                 <label for="note-title-input">Title</label>
-                <input type="text" id="note-title-input" class="form-control" placeholder="e.g. BTC Breakout Setup" maxlength="255" required>
+                <input type="text" id="note-title-input" class="form-control" placeholder="e.g. BTC Breakout Setup"
+                  maxlength="255" required>
               </div>
               <div class="form-group">
                 <label for="note-category-input">Ticker / Category (Optional)</label>
-                <input type="text" id="note-category-input" class="form-control font-mono" list="watchlist-symbol-options" placeholder="e.g. BINANCE:BTCUSDT, BTCUSDT, Strategy" maxlength="50" autocomplete="off">
+                <input type="text" id="note-category-input" class="form-control font-mono"
+                  list="watchlist-symbol-options" placeholder="e.g. BINANCE:BTCUSDT, BTCUSDT, Strategy" maxlength="50"
+                  autocomplete="off">
               </div>
               <div class="form-group">
                 <label for="note-content-input">Content</label>
-                <textarea id="note-content-input" class="form-control note-textarea" rows="6" placeholder="Write your trading notes here..." required></textarea>
+                <textarea id="note-content-input" class="form-control note-textarea" rows="6"
+                  placeholder="Write your trading notes here..." required></textarea>
               </div>
               <div id="note-form-error" class="auth-error" style="display: none;"></div>
               <button type="submit" id="note-submit-btn" class="btn btn-primary btn-block">Save Note</button>
@@ -556,7 +586,8 @@
         <div class="modal-header">
           <div class="modal-tabs">
             <button id="modal-tab-login" class="modal-tab-btn active" onclick="switchAuthMode('login')">Sign In</button>
-            <button id="modal-tab-register" class="modal-tab-btn" onclick="switchAuthMode('register')">Create Account</button>
+            <button id="modal-tab-register" class="modal-tab-btn" onclick="switchAuthMode('register')">Create
+              Account</button>
           </div>
           <button class="modal-close-btn" onclick="closeAuthModal()">✕</button>
         </div>
@@ -601,23 +632,34 @@
       </div>
     </div>
 
-    <!-- Price Alerts Modal -->
-    <div id="price-alert-modal" class="modal-backdrop" style="display:none;" onclick="if (event.target === this) closePriceAlertModal()">
+    <!-- Price & Indicator Alerts Modal -->
+    <div id="price-alert-modal" class="modal-backdrop" style="display:none;"
+      onclick="if (event.target === this) closePriceAlertModal()">
       <div class="modal-box price-alert-modal-box">
         <div class="modal-header">
           <div>
-            <h2 class="indicators-modal-title">🔔 Price Alerts</h2>
-            <p class="indicators-modal-subtitle">Get notified in Live Alerts (and webhook) when price crosses your target.</p>
+            <h2 class="indicators-modal-title">🔔 Price &amp; Indicator Alerts</h2>
+            <p class="indicators-modal-subtitle">Get notified in Live Alerts, Telegram, and webhook with optional chart
+              PNG snapshots.</p>
           </div>
           <button class="modal-close-btn" onclick="closePriceAlertModal()">✕</button>
         </div>
         <div class="modal-body">
           <form id="price-alert-form" class="price-alert-form" onsubmit="handleCreatePriceAlert(event)">
-            <div class="price-alert-grid">
-              <div class="form-group">
-                <label for="pa-symbol">Symbol</label>
-                <input type="text" id="pa-symbol" class="form-control font-mono" list="watchlist-symbol-options" required>
-              </div>
+            <div class="pa-mode-tabs" role="tablist">
+              <button type="button" id="pa-mode-simple" class="pa-mode-tab active"
+                onclick="setPriceAlertMode('simple')">Price Target</button>
+              <button type="button" id="pa-mode-compound" class="pa-mode-tab"
+                onclick="setPriceAlertMode('compound')">Indicator Alert</button>
+            </div>
+
+            <div class="form-group">
+              <label for="pa-symbol">Symbol</label>
+              <input type="text" id="pa-symbol" class="form-control font-mono" list="watchlist-symbol-options" required>
+            </div>
+
+            <!-- Simple Price Alert Fields -->
+            <div id="pa-simple-fields" class="price-alert-simple-grid">
               <div class="form-group">
                 <label for="pa-condition">Condition</label>
                 <select id="pa-condition" class="form-control">
@@ -628,9 +670,98 @@
               </div>
               <div class="form-group">
                 <label for="pa-target">Target Price</label>
-                <input type="number" step="any" min="0" id="pa-target" class="form-control font-mono" placeholder="e.g. 50000" required>
+                <input type="number" step="any" min="0" id="pa-target" class="form-control font-mono"
+                  placeholder="e.g. 50000">
               </div>
             </div>
+
+            <!-- Compound Indicator Alert Fields -->
+            <div id="pa-compound-fields" style="display:none;">
+              <div class="price-alert-grid">
+                <div class="form-group">
+                  <label for="pa-timeframe">Timeframe</label>
+                  <select id="pa-timeframe" class="form-control">
+                    <option value="1m">1m</option>
+                    <option value="5m">5m</option>
+                    <option value="15m" selected>15m</option>
+                    <option value="30m">30m</option>
+                    <option value="60m">1h</option>
+                    <option value="240m">4h</option>
+                    <option value="1d">1d</option>
+                    <option value="1w">1w</option>
+                    <option value="1M">1M</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="pa-match-mode">Match</label>
+                  <select id="pa-match-mode" class="form-control">
+                    <option value="all">ALL (AND)</option>
+                    <option value="any">ANY (OR)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="pa-eval-on">Evaluate On</label>
+                  <select id="pa-eval-on" class="form-control">
+                    <option value="close">Candle Close</option>
+                    <option value="tick">Live Tick</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="pa-section-header">
+                <span class="indicators-section-label">Conditions (max 5)</span>
+                <button type="button" class="btn btn-xs btn-outline" id="pa-add-cond-btn"
+                  onclick="addAlertConditionRow()">+ Add Condition</button>
+              </div>
+              <div id="pa-conditions-list" class="pa-builder-list"></div>
+            </div>
+
+            <!-- Chart Snapshot (PNG) Config -->
+            <div class="pa-chart-box">
+              <label class="pa-chart-toggle">
+                <input type="checkbox" id="pa-include-chart" onchange="toggleAlertChartConfig()">
+                <span>Attach chart snapshot</span>
+              </label>
+              <div id="pa-chart-config-fields" style="display:none; margin-top:0.65rem;">
+                <div class="price-alert-grid">
+                  <div class="form-group">
+                    <label for="pa-chart-tf">Chart Timeframe</label>
+                    <select id="pa-chart-tf" class="form-control">
+                      <option value="">Same as alert</option>
+                      <option value="1m">1m</option>
+                      <option value="5m">5m</option>
+                      <option value="15m">15m</option>
+                      <option value="30m">30m</option>
+                      <option value="60m">1h</option>
+                      <option value="240m">4h</option>
+                      <option value="1d">1d</option>
+                      <option value="1w">1w</option>
+                      <option value="1M">1M</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="pa-chart-theme">Theme</label>
+                    <select id="pa-chart-theme" class="form-control">
+                      <option value="vela-dark">Vela Dark</option>
+                      <option value="tradingview-dark">TradingView Dark</option>
+                      <option value="tradingview-light">TradingView Light</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="pa-chart-lastn">Candles</label>
+                    <input type="number" id="pa-chart-lastn" class="form-control font-mono" min="30" max="500"
+                      value="180">
+                  </div>
+                </div>
+                <div class="pa-section-header">
+                  <span class="indicators-section-label">Chart Indicators (max 6)</span>
+                  <button type="button" class="btn btn-xs btn-outline" id="pa-add-chart-ind-btn"
+                    onclick="addChartIndicatorRow()">+ Add Indicator</button>
+                </div>
+                <div id="pa-chart-indicators-list" class="pa-builder-list"></div>
+              </div>
+            </div>
+
             <div class="form-group">
               <label for="pa-note">Note (Optional)</label>
               <input type="text" id="pa-note" class="form-control" maxlength="255" placeholder="e.g. Key support level">
@@ -638,7 +769,7 @@
             <button type="submit" id="pa-submit-btn" class="btn btn-primary btn-block">Create Alert</button>
           </form>
 
-          <div class="indicators-section-label" style="margin-top:1.1rem;">Your Price Alerts</div>
+          <div class="indicators-section-label" style="margin-top:1.1rem;">Your Alerts</div>
           <div id="price-alerts-list" class="price-alerts-list">
             <div class="empty-state">No price alerts yet.</div>
           </div>
@@ -647,7 +778,8 @@
     </div>
 
     <!-- Indicators Modal -->
-    <div id="indicators-modal" class="modal-backdrop" style="display:none;" onclick="if (event.target === this) closeIndicatorsModal()">
+    <div id="indicators-modal" class="modal-backdrop" style="display:none;"
+      onclick="if (event.target === this) closeIndicatorsModal()">
       <div class="modal-box indicators-modal-box">
         <div class="modal-header">
           <div>
@@ -658,14 +790,9 @@
         </div>
         <div class="modal-body indicators-modal-body">
           <div class="form-group">
-            <input
-              type="text"
-              id="indicators-search-input"
-              class="form-control"
+            <input type="text" id="indicators-search-input" class="form-control"
               placeholder="Search indicators (e.g. RSI, MACD, EMA, Bollinger, SuperTrend, VWAP)..."
-              oninput="renderIndicatorsModal()"
-              autocomplete="off"
-            >
+              oninput="renderIndicatorsModal()" autocomplete="off">
           </div>
 
           <div id="active-indicators-section" class="active-indicators-section" style="display:none;">
@@ -673,7 +800,8 @@
             <div id="active-indicators-list" class="active-indicators-list"></div>
           </div>
 
-          <div class="indicators-section-label">Available Indicators <span id="available-indicators-count" class="text-dim"></span></div>
+          <div class="indicators-section-label">Available Indicators <span id="available-indicators-count"
+              class="text-dim"></span></div>
           <div id="indicators-catalog-list" class="indicators-catalog-list">
             <div class="empty-state">Loading available indicators...</div>
           </div>
@@ -690,4 +818,5 @@
   <script src="glossary.js"></script>
   <script src="demo-trade.js"></script>
 </body>
+
 </html>

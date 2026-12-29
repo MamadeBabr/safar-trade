@@ -9,8 +9,9 @@ type User struct {
 	Name         string    `json:"name" db:"name"`
 	PasswordHash string    `json:"-" db:"password_hash"`
 	Role         string    `json:"role" db:"role"`
-	IsActive     bool      `json:"is_active" db:"is_active"`
-	CreatedAt    time.Time `json:"created_at" db:"created_at"`
+	IsActive       bool      `json:"is_active" db:"is_active"`
+	TelegramChatID *string   `json:"telegram_chat_id,omitempty" db:"telegram_chat_id"`
+	CreatedAt      time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
 }
 
@@ -19,8 +20,9 @@ type UserResponse struct {
 	ID        int64     `json:"id" example:"1" doc:"User unique identifier"`
 	Email     string    `json:"email" example:"trader@example.com" doc:"User email address"`
 	Name      string    `json:"name" example:"Jane Doe" doc:"User display name"`
-	Role      string    `json:"role" example:"user" doc:"Access role (user, admin)"`
-	CreatedAt time.Time `json:"created_at" doc:"Account registration timestamp"`
+	Role           string    `json:"role" example:"user" doc:"Access role (user, admin)"`
+	TelegramChatID *string   `json:"telegram_chat_id,omitempty" doc:"Linked Telegram chat ID"`
+	CreatedAt      time.Time `json:"created_at" doc:"Account registration timestamp"`
 }
 
 // ToResponse converts User to UserResponse.
@@ -29,8 +31,9 @@ func (u *User) ToResponse() UserResponse {
 		ID:        u.ID,
 		Email:     u.Email,
 		Name:      u.Name,
-		Role:      u.Role,
-		CreatedAt: u.CreatedAt,
+		Role:           u.Role,
+		TelegramChatID: u.TelegramChatID,
+		CreatedAt:      u.CreatedAt,
 	}
 }
 
@@ -45,6 +48,13 @@ type RegisterRequest struct {
 type LoginRequest struct {
 	Email    string `json:"email" validate:"required,email" example:"trader@example.com" doc:"Registered email"`
 	Password string `json:"password" validate:"required" example:"secret123" doc:"Password"`
+}
+
+// TelegramLinkRequest contains user credentials and the Telegram chat ID to bind.
+type TelegramLinkRequest struct {
+	Email          string `json:"email" validate:"required,email" example:"trader@example.com" doc:"Registered email"`
+	Password       string `json:"password" validate:"required" example:"secret123" doc:"Password"`
+	TelegramChatID string `json:"telegram_chat_id" validate:"required" example:"123456789" doc:"Telegram chat ID"`
 }
 
 // AuthResponse returns issued tokens and user info after successful authentication.

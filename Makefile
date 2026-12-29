@@ -4,7 +4,7 @@
 # In Node.js, you define scripts inside package.json ("scripts": { "dev": "...", "build": "..." }).
 # In Go, Makefiles are the standard convention for build automation and developer workflows.
 
-.PHONY: all help run seed build test test-coverage lint migrate-up migrate-down migrate-status migrate-create sqlc docker-up docker-down tools-install
+.PHONY: all help run run-tg seed build build-tg test test-coverage lint migrate-up migrate-down migrate-status migrate-create sqlc docker-up docker-down tools-install
 
 # Configuration variables
 MIGRATIONS_DIR := migrations
@@ -18,11 +18,17 @@ help: ## Show this help message
 run: ## Run the API server locally
 	go run ./cmd/api
 
+run-tg: ## Run the standalone Telegram gateway locally
+	go run ./cmd/telegram-gateway
+
 seed: ## Seed the database with demo users, packages, subscriptions, and market data
 	go run ./cmd/seed
 
 build: ## Build the production binary into bin/
 	go build -ldflags="-w -s" -o bin/$(BINARY_NAME) ./cmd/api
+
+build-tg: ## Build the standalone Telegram gateway binary into bin/
+	go build -ldflags="-w -s" -o bin/telegram-gateway ./cmd/telegram-gateway
 
 test: ## Run all unit and integration tests
 	go test -v ./...

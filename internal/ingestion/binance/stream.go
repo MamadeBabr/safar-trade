@@ -23,6 +23,7 @@ const (
 	SubscribeInterval       = 500 * time.Millisecond
 	RestartInterval         = 12 * time.Hour
 	MaxReconnectDelay       = 30 * time.Second
+	TickLogInterval         = 3 * time.Minute
 )
 
 // StreamOptions defines parameters for a Binance market stream.
@@ -43,8 +44,9 @@ type Stream struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	reqIDCounter   int64
-	messageCounter int64
+	reqIDCounter    int64
+	messageCounter  int64
+	lastTickLogNano int64
 }
 
 // NewStream creates a new Binance WebSocket stream manager.
@@ -289,20 +291,23 @@ func (s *Stream) dispatchCandle(event *RawKlineEvent) {
 	}
 
 	count := atomic.AddInt64(&s.messageCounter, 1)
+	now := time.Now().UnixNano()
 	if count == 1 {
+		atomic.StoreInt64(&s.lastTickLogNano, now)
 		s.logger.Info("received FIRST live candle tick from Binance",
-			slog.String("market", candle.Market),
 			slog.String("symbol", candle.Symbol),
 			slog.String("price", candle.Close),
 			slog.Bool("is_closed", candle.IsClosed),
 		)
-	} else if count%100 == 0 {
-		s.logger.Info("streaming Binance candle ticks",
-			slog.String("market", candle.Market),
-			slog.Int64("total_ticks", count),
-			slog.String("latest_symbol", candle.Symbol),
-			slog.String("price", candle.Close),
-		)
+	} else {
+		last := atomic.LoadInt64(&s.lastTickLogNano)
+		if last != 0 && now-last >= int64(TickLogInterval) && atomic.CompareAndSwapInt64(&s.lastTickLogNano, last, now) {
+			s.logger.Info("streaming Binance candle ticks",
+				slog.Int64("total_ticks", count),
+				slog.String("latest_symbol", candle.Symbol),
+				slog.String("price", candle.Close),
+			)
+		}
 	}
 
 	if s.opts.OnCandle != nil {

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,6 +27,7 @@ import (
 	"github.com/go-playground/validator/v10"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/hossen/safar-trade/internal/chartclient"
 	"github.com/hossen/safar-trade/internal/config"
 	"github.com/hossen/safar-trade/internal/handler"
 	"github.com/hossen/safar-trade/internal/ingestion/binance"
@@ -33,6 +35,7 @@ import (
 	"github.com/hossen/safar-trade/internal/ingestion/trending"
 	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/model"
+	"github.com/hossen/safar-trade/internal/notify"
 	tfCandle "github.com/hossen/safar-trade/internal/processing/candle"
 	"github.com/hossen/safar-trade/internal/repository"
 	"github.com/hossen/safar-trade/internal/scheduler"
@@ -186,6 +189,10 @@ func main() {
 	watchlistHandler := handler.NewWatchlistHandler(watchlistRepo)
 	priceAlertRepo := repository.NewPriceAlertRepository(dbPool)
 	priceAlertService := service.NewPriceAlertService(priceAlertRepo, logger, cfg.AlertWebhookURL)
+	chartClient := chartclient.NewClient(cfg.ChartAPIURL, logger)
+	priceAlertService.SetCandleRepo(tfRepo)
+	priceAlertService.SetChartClient(chartClient)
+	tgClient := notify.NewTelegramClient(cfg.TelegramGatewayURL, cfg.TelegramGatewayToken, cfg.TelegramDefaultChatID, logger)
 	if err := priceAlertService.LoadActive(ctx); err != nil {
 		logger.Warn("failed to load active price alerts on startup", slog.Any("error", err))
 	}
@@ -209,11 +216,53 @@ func main() {
 
 	// Wire real-time alert, chart state persistence & subscription hooks
 	ffIngester.SetAlertNotifier(wsHub.BroadcastAlert)
-	priceAlertService.SetNotifier(func(alert *model.PriceAlert, currentPrice float64) {
+	priceAlertService.SetNotifier(func(ev service.AlertTriggerEvent) {
+		alert := ev.Alert
+		currentPrice := ev.TriggeredPrice
+		summary := alert.Summary()
+
 		title := fmt.Sprintf("[%s] Price Alert Triggered", alert.Symbol)
 		msg := fmt.Sprintf("%s crossed %g (current: %g)", alert.Symbol, alert.TargetPrice, currentPrice)
+		if alert.IsCompound() {
+			tfLabel := ""
+			if alert.Timeframe != nil && *alert.Timeframe != "" {
+				tfLabel = " (" + *alert.Timeframe + ")"
+			}
+			title = fmt.Sprintf("[%s%s] Indicator Alert Triggered", alert.Symbol, tfLabel)
+			msg = fmt.Sprintf("%s | price: %g", summary, currentPrice)
+		}
+		if len(ev.TriggeredValues) > 0 {
+			keys := make([]string, 0, len(ev.TriggeredValues))
+			for k := range ev.TriggeredValues {
+				if k != "price" {
+					keys = append(keys, k)
+				}
+			}
+			sort.Strings(keys)
+			if len(keys) > 0 {
+				parts := make([]string, 0, len(keys))
+				for _, k := range keys {
+					parts = append(parts, fmt.Sprintf("%s=%.4g", k, ev.TriggeredValues[k]))
+				}
+				msg += "\n" + strings.Join(parts, ", ")
+			}
+		}
 		if alert.Note != "" {
-			msg += " — " + alert.Note
+			msg += "\n" + alert.Note
+		}
+
+		meta := map[string]any{
+			"alert_id":         alert.ID,
+			"symbol":           alert.Symbol,
+			"condition":        alert.Condition,
+			"summary":          summary,
+			"target_price":     alert.TargetPrice,
+			"triggered_price":  currentPrice,
+			"triggered_values": ev.TriggeredValues,
+			"has_chart":        len(ev.ChartPNG) > 0,
+		}
+		if alert.Timeframe != nil && *alert.Timeframe != "" {
+			meta["timeframe"] = *alert.Timeframe
 		}
 		payload := ws.AlertPayload{
 			ID:        fmt.Sprintf("price-%d", alert.ID),
@@ -222,15 +271,45 @@ func main() {
 			Message:   msg,
 			Category:  "price_alert",
 			Timestamp: time.Now().UnixMilli(),
-			Metadata: map[string]any{
-				"alert_id":        alert.ID,
-				"symbol":          alert.Symbol,
-				"condition":       alert.Condition,
-				"target_price":    alert.TargetPrice,
-				"triggered_price": currentPrice,
-			},
+			Metadata:  meta,
 		}
 		wsHub.SendToUser(alert.UserID, ws.NewServerEvent("alert", "alerts", payload, ""))
+
+		caption := title + "\n" + msg
+		if tgClient.Enabled() {
+			go func(userID int64, cap string, chartPNG []byte, symbol string, tf string) {
+				lookupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				u, err := userRepo.GetByID(lookupCtx, userID)
+				if err != nil || u.TelegramChatID == nil {
+					return
+				}
+				chatID := strings.TrimSpace(*u.TelegramChatID)
+				if chatID == "" {
+					return
+				}
+				if len(chartPNG) > 0 {
+					if len(cap) > 1024 {
+						cap = cap[:1021] + "..."
+					}
+					filename := fmt.Sprintf("%s_%s.png", symbol, tf)
+					tgClient.SendPNGAsync(chatID, cap, filename, chartPNG)
+				} else {
+					if len(cap) > 4096 {
+						cap = cap[:4093] + "..."
+					}
+					tgClient.SendTextAsync(chatID, cap)
+				}
+			}(alert.UserID, caption, ev.ChartPNG, alert.Symbol, func() string {
+				if alert.ChartConfig != nil && alert.ChartConfig.Timeframe != "" {
+					return alert.ChartConfig.Timeframe
+				}
+				if alert.Timeframe != nil && *alert.Timeframe != "" {
+					return *alert.Timeframe
+				}
+				return "15m"
+			}())
+		}
 	})
 	demoService.SetNotifier(func(userID int64, eventType, title, message string, meta map[string]any) {
 		payload := ws.AlertPayload{
@@ -485,8 +564,9 @@ func main() {
 			})
 		})
 
-		// Listen to multi-timeframe bar updates (5m, 15m, 30m, 60m, etc.) and stream to WebSocket
+		// Listen to multi-timeframe bar updates (5m, 15m, 30m, 60m, etc.), evaluate compound alerts, and stream to WebSocket
 		tfProcessor.RegisterListener(func(tf tfCandle.Timeframe, c *tfCandle.TimeframeCandle) {
+			priceAlertService.CheckCandle(tf, c)
 			wsHub.BroadcastCandle(c.Symbol, string(tf), c)
 		})
 

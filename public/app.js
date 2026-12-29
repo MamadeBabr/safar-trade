@@ -3198,8 +3198,302 @@ function setWSStatus(status, text) {
 }
 
 // =============================================================================
-// 11a. PRICE ALERTS MODAL
+// 11a. PRICE & INDICATOR ALERTS MODAL
 // =============================================================================
+const PA_MAX_CONDITIONS = 5;
+const PA_MAX_CHART_INDICATORS = 6;
+let paMode = 'simple';
+let paConditions = [];
+let paChartIndicators = [];
+
+function paDefaultOperand(type) {
+  switch (type) {
+    case 'number':
+      return { type: 'number', value: 20 };
+    case 'sma':
+    case 'ema':
+      return { type, period: 20 };
+    case 'rsi':
+    case 'atr':
+      return { type, period: 14 };
+    case 'bb':
+      return { type: 'bb', period: 20, std_dev: 2, field: 'upper' };
+    case 'macd':
+      return { type: 'macd', fast: 12, slow: 26, signal: 9, field: 'histogram' };
+    case 'price':
+    case 'vwap':
+    case 'obv':
+    default:
+      return { type: type || 'price' };
+  }
+}
+
+function paDefaultChartIndicator(type) {
+  switch (type) {
+    case 'sma':
+    case 'ema':
+      return { type, period: 20 };
+    case 'rsi':
+    case 'atr':
+      return { type, period: 14 };
+    case 'bb':
+      return { type: 'bb', period: 20, std_dev: 2 };
+    case 'macd':
+      return { type: 'macd', fast: 12, slow: 26, signal: 9 };
+    case 'vwap':
+    case 'obv':
+    default:
+      return { type: type || 'ema', ...(type === 'ema' ? { period: 20 } : {}) };
+  }
+}
+
+function paFormatTimeframe(tf) {
+  if (!tf) return '';
+  const map = { '60m': '1h', '240m': '4h' };
+  return map[tf] || tf;
+}
+
+function paFormatOperand(op) {
+  if (!op) return '';
+  switch (op.type) {
+    case 'number':
+      return String(op.value ?? 0);
+    case 'price':
+    case 'vwap':
+    case 'obv':
+      return op.type;
+    case 'sma':
+    case 'ema':
+    case 'rsi':
+    case 'atr':
+      return `${op.type}(${op.period || (op.type === 'rsi' || op.type === 'atr' ? 14 : 20)})`;
+    case 'bb':
+      return `bb.${op.field || 'middle'}(${op.period || 20},${op.std_dev || 2})`;
+    case 'macd':
+      return `macd.${op.field || 'macd'}(${op.fast || 12},${op.slow || 26},${op.signal || 9})`;
+    default:
+      return op.type || '';
+  }
+}
+
+function setPriceAlertMode(mode) {
+  paMode = mode === 'compound' ? 'compound' : 'simple';
+  const simpleTab = document.getElementById('pa-mode-simple');
+  const compoundTab = document.getElementById('pa-mode-compound');
+  const simpleFields = document.getElementById('pa-simple-fields');
+  const compoundFields = document.getElementById('pa-compound-fields');
+
+  if (simpleTab) simpleTab.classList.toggle('active', paMode === 'simple');
+  if (compoundTab) compoundTab.classList.toggle('active', paMode === 'compound');
+  if (simpleFields) simpleFields.style.display = paMode === 'simple' ? 'grid' : 'none';
+  if (compoundFields) compoundFields.style.display = paMode === 'compound' ? 'block' : 'none';
+
+  if (paMode === 'compound' && paConditions.length === 0) {
+    paConditions = [
+      { left: paDefaultOperand('ema'), op: '>', right: { type: 'number', value: 20 } },
+    ];
+    renderAlertConditionRows();
+  }
+}
+
+function toggleAlertChartConfig() {
+  const cb = document.getElementById('pa-include-chart');
+  const fields = document.getElementById('pa-chart-config-fields');
+  if (fields) fields.style.display = cb && cb.checked ? 'block' : 'none';
+  if (cb && cb.checked && paChartIndicators.length === 0) {
+    paChartIndicators = [{ type: 'ema', period: 20 }];
+    renderChartIndicatorRows();
+  }
+}
+
+function renderOperandInputs(side, idx, op) {
+  const types = side === 'left'
+    ? ['price', 'ema', 'sma', 'rsi', 'macd', 'bb', 'atr', 'vwap', 'obv']
+    : ['number', 'price', 'ema', 'sma', 'rsi', 'macd', 'bb', 'atr', 'vwap', 'obv'];
+  const optionsHtml = types
+    .map(t => `<option value="${t}" ${op.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`)
+    .join('');
+
+  let paramsHtml = '';
+  if (op.type === 'number') {
+    paramsHtml = `<input type="number" step="any" class="form-control font-mono pa-inline-control pa-inline-val" value="${escapeHtml(op.value ?? '')}" placeholder="value" onchange="updateAlertOperandParam(${idx}, '${side}', 'value', this.value)">`;
+  } else if (op.type === 'sma' || op.type === 'ema' || op.type === 'rsi' || op.type === 'atr') {
+    paramsHtml = `<input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(op.period || '')}" title="Period" placeholder="period" onchange="updateAlertOperandParam(${idx}, '${side}', 'period', this.value)">`;
+  } else if (op.type === 'bb') {
+    const field = op.field || 'upper';
+    paramsHtml = `
+      <select class="form-control pa-inline-control" onchange="updateAlertOperandParam(${idx}, '${side}', 'field', this.value)">
+        <option value="upper" ${field === 'upper' ? 'selected' : ''}>Upper</option>
+        <option value="middle" ${field === 'middle' ? 'selected' : ''}>Middle</option>
+        <option value="lower" ${field === 'lower' ? 'selected' : ''}>Lower</option>
+      </select>
+      <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(op.period || 20)}" title="Period" placeholder="p" onchange="updateAlertOperandParam(${idx}, '${side}', 'period', this.value)">
+      <input type="number" step="0.1" min="0.1" max="10" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(op.std_dev || 2)}" title="StdDev" placeholder="sd" onchange="updateAlertOperandParam(${idx}, '${side}', 'std_dev', this.value)">
+    `;
+  } else if (op.type === 'macd') {
+    const field = op.field || 'histogram';
+    paramsHtml = `
+      <select class="form-control pa-inline-control" onchange="updateAlertOperandParam(${idx}, '${side}', 'field', this.value)">
+        <option value="macd" ${field === 'macd' ? 'selected' : ''}>MACD</option>
+        <option value="signal" ${field === 'signal' ? 'selected' : ''}>Signal</option>
+        <option value="histogram" ${field === 'histogram' ? 'selected' : ''}>Hist</option>
+      </select>
+      <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(op.fast || 12)}" title="Fast" onchange="updateAlertOperandParam(${idx}, '${side}', 'fast', this.value)">
+      <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(op.slow || 26)}" title="Slow" onchange="updateAlertOperandParam(${idx}, '${side}', 'slow', this.value)">
+      <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(op.signal || 9)}" title="Signal" onchange="updateAlertOperandParam(${idx}, '${side}', 'signal', this.value)">
+    `;
+  }
+
+  return `
+    <div class="pa-operand-group">
+      <select class="form-control pa-inline-control" onchange="changeAlertOperandType(${idx}, '${side}', this.value)">
+        ${optionsHtml}
+      </select>
+      ${paramsHtml}
+    </div>
+  `;
+}
+
+function renderAlertConditionRows() {
+  const listEl = document.getElementById('pa-conditions-list');
+  const addBtn = document.getElementById('pa-add-cond-btn');
+  if (addBtn) addBtn.disabled = paConditions.length >= PA_MAX_CONDITIONS;
+  if (!listEl) return;
+
+  const ops = [
+    ['>', '>'],
+    ['>=', '>='],
+    ['<', '<'],
+    ['<=', '<='],
+    ['cross_above', 'Cross ↑'],
+    ['cross_below', 'Cross ↓'],
+    ['cross', 'Cross ↕'],
+  ];
+
+  listEl.innerHTML = paConditions.map((c, idx) => {
+    const opOptions = ops.map(([val, label]) => `<option value="${val}" ${c.op === val ? 'selected' : ''}>${label}</option>`).join('');
+    const removeBtn = paConditions.length > 1
+      ? `<button type="button" class="btn btn-xs btn-danger-outline" onclick="removeAlertConditionRow(${idx})" title="Remove condition">✕</button>`
+      : '';
+    return `
+      <div class="pa-cond-row">
+        ${renderOperandInputs('left', idx, c.left)}
+        <select class="form-control pa-inline-control pa-op-select" onchange="updateAlertConditionOp(${idx}, this.value)">
+          ${opOptions}
+        </select>
+        ${renderOperandInputs('right', idx, c.right)}
+        ${removeBtn}
+      </div>
+    `;
+  }).join('');
+}
+
+function addAlertConditionRow() {
+  if (paConditions.length >= PA_MAX_CONDITIONS) return;
+  const ticker = state.tickers[state.selectedSymbol];
+  const liveClose = ticker ? parseFloat(ticker.c || ticker.close || 0) : 0;
+  const nextCond = paConditions.length === 1 && liveClose > 0
+    ? { left: { type: 'price' }, op: '>=', right: { type: 'number', value: liveClose } }
+    : { left: paDefaultOperand('rsi'), op: '>', right: { type: 'number', value: 50 } };
+  paConditions.push(nextCond);
+  renderAlertConditionRows();
+}
+
+function removeAlertConditionRow(idx) {
+  if (paConditions.length <= 1) return;
+  paConditions.splice(idx, 1);
+  renderAlertConditionRows();
+}
+
+function changeAlertOperandType(idx, side, newType) {
+  if (!paConditions[idx]) return;
+  paConditions[idx][side] = paDefaultOperand(newType);
+  renderAlertConditionRows();
+}
+
+function updateAlertOperandParam(idx, side, field, rawValue) {
+  if (!paConditions[idx]) return;
+  const op = paConditions[idx][side];
+  if (field === 'field') {
+    op[field] = rawValue;
+  } else if (field === 'value' || field === 'std_dev') {
+    op[field] = rawValue === '' ? undefined : parseFloat(rawValue);
+  } else {
+    op[field] = rawValue === '' ? undefined : parseInt(rawValue, 10);
+  }
+}
+
+function updateAlertConditionOp(idx, op) {
+  if (!paConditions[idx]) return;
+  paConditions[idx].op = op;
+}
+
+function renderChartIndicatorRows() {
+  const listEl = document.getElementById('pa-chart-indicators-list');
+  const addBtn = document.getElementById('pa-add-chart-ind-btn');
+  if (addBtn) addBtn.disabled = paChartIndicators.length >= PA_MAX_CHART_INDICATORS;
+  if (!listEl) return;
+
+  if (paChartIndicators.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:0.4rem;">No overlay/pane indicators selected.</div>`;
+    return;
+  }
+
+  const types = ['ema', 'sma', 'bb', 'vwap', 'rsi', 'macd', 'atr', 'obv'];
+  listEl.innerHTML = paChartIndicators.map((ind, idx) => {
+    const opts = types.map(t => `<option value="${t}" ${ind.type === t ? 'selected' : ''}>${t.toUpperCase()}</option>`).join('');
+    let params = '';
+    if (ind.type === 'sma' || ind.type === 'ema' || ind.type === 'rsi' || ind.type === 'atr') {
+      params = `<input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(ind.period || '')}" title="Period" placeholder="period" onchange="updateChartIndicatorParam(${idx}, 'period', this.value)">`;
+    } else if (ind.type === 'bb') {
+      params = `
+        <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(ind.period || 20)}" title="Period" placeholder="p" onchange="updateChartIndicatorParam(${idx}, 'period', this.value)">
+        <input type="number" step="0.1" min="0.1" max="10" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(ind.std_dev || 2)}" title="StdDev" placeholder="sd" onchange="updateChartIndicatorParam(${idx}, 'std_dev', this.value)">
+      `;
+    } else if (ind.type === 'macd') {
+      params = `
+        <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(ind.fast || 12)}" title="Fast" onchange="updateChartIndicatorParam(${idx}, 'fast', this.value)">
+        <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(ind.slow || 26)}" title="Slow" onchange="updateChartIndicatorParam(${idx}, 'slow', this.value)">
+        <input type="number" min="1" max="500" class="form-control font-mono pa-inline-control pa-inline-num" value="${escapeHtml(ind.signal || 9)}" title="Signal" onchange="updateChartIndicatorParam(${idx}, 'signal', this.value)">
+      `;
+    }
+    return `
+      <div class="pa-chart-ind-row">
+        <select class="form-control pa-inline-control" onchange="changeChartIndicatorType(${idx}, this.value)">${opts}</select>
+        ${params}
+        <button type="button" class="btn btn-xs btn-danger-outline" style="margin-left:auto;" onclick="removeChartIndicatorRow(${idx})" title="Remove indicator">✕</button>
+      </div>
+    `;
+  }).join('');
+}
+
+function addChartIndicatorRow() {
+  if (paChartIndicators.length >= PA_MAX_CHART_INDICATORS) return;
+  const nextType = paChartIndicators.some(i => i.type === 'rsi') ? 'ema' : 'rsi';
+  paChartIndicators.push(paDefaultChartIndicator(nextType));
+  renderChartIndicatorRows();
+}
+
+function removeChartIndicatorRow(idx) {
+  paChartIndicators.splice(idx, 1);
+  renderChartIndicatorRows();
+}
+
+function changeChartIndicatorType(idx, newType) {
+  if (!paChartIndicators[idx]) return;
+  paChartIndicators[idx] = paDefaultChartIndicator(newType);
+  renderChartIndicatorRows();
+}
+
+function updateChartIndicatorParam(idx, field, rawValue) {
+  if (!paChartIndicators[idx]) return;
+  if (field === 'std_dev') {
+    paChartIndicators[idx][field] = rawValue === '' ? undefined : parseFloat(rawValue);
+  } else {
+    paChartIndicators[idx][field] = rawValue === '' ? undefined : parseInt(rawValue, 10);
+  }
+}
+
 async function openPriceAlertModal() {
   if (!state.token) {
     openAuthModal('login');
@@ -3219,6 +3513,7 @@ async function openPriceAlertModal() {
     targetInput.value = String(liveClose);
   }
 
+  setPriceAlertMode(paMode);
   await loadPriceAlerts();
 }
 
@@ -3240,16 +3535,46 @@ async function loadPriceAlerts() {
     }
 
     listEl.innerHTML = alerts.map(a => {
-      const condLabel = a.condition === 'above' ? 'Crosses Above' : (a.condition === 'below' ? 'Crosses Below' : 'Crosses');
-      const statusBadge = a.is_active
-        ? `<span class="badge badge-success">ACTIVE</span>`
-        : `<span class="badge badge-warning">TRIGGERED</span>`;
-      const noteText = a.note ? ` · ${escapeHtml(a.note)}` : '';
+      const isCompound = Array.isArray(a.conditions) && a.conditions.length > 0;
+      let titleText = '';
+      if (isCompound) {
+        const joiner = a.match_mode === 'any' ? ' OR ' : ' AND ';
+        const rule = a.conditions.map(c => `${paFormatOperand(c.left)} ${c.op} ${paFormatOperand(c.right)}`).join(joiner);
+        const tf = a.timeframe ? ` (${paFormatTimeframe(a.timeframe)})` : '';
+        titleText = `${escapeHtml(a.symbol)}${escapeHtml(tf)}: ${escapeHtml(rule)}`;
+      } else {
+        const condLabel = a.condition === 'above' ? 'Crosses Above' : (a.condition === 'below' ? 'Crosses Below' : 'Crosses');
+        titleText = `${escapeHtml(a.symbol)} ${condLabel} $${escapeHtml(a.target_price)}`;
+      }
+
+      const badges = [
+        a.is_active
+          ? `<span class="badge badge-success">ACTIVE</span>`
+          : `<span class="badge badge-warning">TRIGGERED</span>`,
+      ];
+      if (isCompound) {
+        badges.push(`<span class="badge pa-badge-muted">${escapeHtml((a.eval_on || 'close').toUpperCase())}</span>`);
+      }
+      if (a.chart_config && a.chart_config.enabled) {
+        const ctf = paFormatTimeframe(a.chart_config.timeframe || a.timeframe || '15m');
+        badges.push(`<span class="badge pa-badge-info">PNG ${escapeHtml(ctf)}</span>`);
+      }
+
+      const extraParts = [];
+      if (a.note) extraParts.push(escapeHtml(a.note));
+      if (!a.is_active && a.triggered_values && typeof a.triggered_values === 'object') {
+        const vals = Object.entries(a.triggered_values)
+          .map(([k, v]) => `${k}=${Number(v).toPrecision(5).replace(/\.?0+$/, '')}`)
+          .join(', ');
+        if (vals) extraParts.push(escapeHtml(vals));
+      }
+      const extraText = extraParts.length > 0 ? `<span>${extraParts.join(' · ')}</span>` : '';
+
       return `
         <div class="pa-item ${a.is_active ? '' : 'triggered'}">
           <div class="pa-item-main">
-            <div class="pa-item-title">${escapeHtml(a.symbol)} ${condLabel} $${escapeHtml(a.target_price)}</div>
-            <div class="pa-item-sub">${statusBadge}${noteText}</div>
+            <div class="pa-item-title">${titleText}</div>
+            <div class="pa-item-sub">${badges.join('')}${extraText}</div>
           </div>
           <button type="button" class="btn btn-xs btn-danger-outline" onclick="deletePriceAlert(${a.id})">Delete</button>
         </div>
@@ -3260,40 +3585,105 @@ async function loadPriceAlerts() {
   }
 }
 
+function buildChartConfigPayload() {
+  const cb = document.getElementById('pa-include-chart');
+  if (!cb || !cb.checked) return undefined;
+
+  const tfEl = document.getElementById('pa-chart-tf');
+  const themeEl = document.getElementById('pa-chart-theme');
+  const lastNEl = document.getElementById('pa-chart-lastn');
+  const rawLastN = lastNEl ? parseInt(lastNEl.value, 10) : 180;
+  const lastN = Number.isFinite(rawLastN) ? Math.min(500, Math.max(30, rawLastN)) : 180;
+
+  return {
+    enabled: true,
+    timeframe: tfEl && tfEl.value ? tfEl.value : undefined,
+    theme: themeEl ? themeEl.value : 'vela-dark',
+    last_n: lastN,
+    indicators: paChartIndicators.map(ind => ({ ...ind })),
+  };
+}
+
 async function handleCreatePriceAlert(event) {
   event.preventDefault();
   const symInput = document.getElementById('pa-symbol');
-  const condInput = document.getElementById('pa-condition');
-  const targetInput = document.getElementById('pa-target');
   const noteInput = document.getElementById('pa-note');
   const submitBtn = document.getElementById('pa-submit-btn');
 
   const symbol = symInput ? symInput.value.trim().toUpperCase() : '';
-  const condition = condInput ? condInput.value : 'cross';
-  const targetPrice = targetInput ? parseFloat(targetInput.value) : 0;
   const note = noteInput ? noteInput.value.trim() : '';
-
-  if (!symbol || !(targetPrice > 0)) {
-    showToast('Enter a valid symbol and positive target price.', 'warning');
+  if (!symbol) {
+    showToast('Enter a valid symbol.', 'warning');
     return;
+  }
+
+  let payload;
+  const chartConfig = buildChartConfigPayload();
+
+  if (paMode === 'simple') {
+    const condInput = document.getElementById('pa-condition');
+    const targetInput = document.getElementById('pa-target');
+    const condition = condInput ? condInput.value : 'cross';
+    const targetPrice = targetInput ? parseFloat(targetInput.value) : 0;
+    if (!(targetPrice > 0)) {
+      showToast('Enter a valid positive target price.', 'warning');
+      return;
+    }
+    payload = {
+      symbol,
+      condition,
+      target_price: targetPrice,
+      note,
+    };
+  } else {
+    const tfInput = document.getElementById('pa-timeframe');
+    const matchInput = document.getElementById('pa-match-mode');
+    const evalInput = document.getElementById('pa-eval-on');
+
+    if (paConditions.length === 0) {
+      showToast('Add at least one condition.', 'warning');
+      return;
+    }
+    for (const c of paConditions) {
+      if (c.right.type === 'number' && !Number.isFinite(c.right.value)) {
+        showToast('Enter a numeric value for every number operand.', 'warning');
+        return;
+      }
+      if (c.left.type === 'number' && !Number.isFinite(c.left.value)) {
+        showToast('Enter a numeric value for every number operand.', 'warning');
+        return;
+      }
+    }
+
+    payload = {
+      symbol,
+      timeframe: tfInput ? tfInput.value : '15m',
+      match_mode: matchInput ? matchInput.value : 'all',
+      eval_on: evalInput ? evalInput.value : 'close',
+      conditions: paConditions.map(c => ({
+        left: { ...c.left },
+        op: c.op,
+        right: { ...c.right },
+      })),
+      note,
+    };
+  }
+
+  if (chartConfig) {
+    payload.chart_config = chartConfig;
   }
 
   if (submitBtn) submitBtn.disabled = true;
   try {
     await apiCall('/api/v1/price-alerts', {
       method: 'POST',
-      body: JSON.stringify({
-        symbol,
-        condition,
-        target_price: targetPrice,
-        note,
-      }),
+      body: JSON.stringify(payload),
     });
     if (noteInput) noteInput.value = '';
-    showToast(`Price alert set for ${symbol} @ $${targetPrice}`, 'success');
+    showToast(`Alert created for ${symbol}`, 'success');
     await loadPriceAlerts();
   } catch (err) {
-    showToast(err.message || 'Failed to create price alert', 'error');
+    showToast(err.message || 'Failed to create alert', 'error');
   } finally {
     if (submitBtn) submitBtn.disabled = false;
   }

@@ -64,7 +64,8 @@ func (h *PriceAlertHandler) RegisterRoutes(api huma.API, authMW huma.Middlewares
 		OperationID: "create-price-alert",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/price-alerts",
-		Summary:     "Create a price alert",
+		Summary:     "Create a price or indicator alert",
+		Description: "Supports either legacy single price alerts (condition + target_price) or compound indicator alerts (timeframe + conditions). Optionally attach chart_config JSONB to render a PNG snapshot via svg-lib and deliver it over Telegram when triggered.",
 		Tags:        []string{"Price Alerts"},
 		Middlewares: authMW,
 		Security: []map[string][]string{

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/hossen/safar-trade/internal/middleware"
 	"github.com/hossen/safar-trade/internal/model"
@@ -185,6 +187,59 @@ func (h *AuthHandler) RegisterRoutes(api huma.API, authMW huma.Middlewares) {
 				Message string `json:"message" example:"logged out successfully"`
 			}{
 				Message: "logged out successfully",
+			},
+		}, nil
+	})
+
+	// 6. Link Telegram Chat ID by verifying email + password
+	huma.Register(api, huma.Operation{
+		OperationID: "link-telegram-chat",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/telegram/link",
+		Summary:     "Verify credentials and link Telegram chat ID",
+		Description: "Validates email and password and stores telegram_chat_id on the user record.",
+		Tags:        []string{"Authentication"},
+	}, func(ctx context.Context, input *struct {
+		Body model.TelegramLinkRequest
+	}) (*struct {
+		Body struct {
+			User model.UserResponse `json:"user"`
+		}
+	}, error) {
+		email := strings.ToLower(strings.TrimSpace(input.Body.Email))
+		chatID := strings.TrimSpace(input.Body.TelegramChatID)
+		if chatID == "" {
+			return nil, huma.Error400BadRequest("telegram_chat_id is required")
+		}
+
+		user, err := h.userRepo.GetByEmail(ctx, email)
+		if err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				return nil, huma.Error401Unauthorized("invalid email or password")
+			}
+			return nil, huma.Error500InternalServerError("failed to look up user")
+		}
+		if !user.IsActive {
+			return nil, huma.Error403Forbidden("account is disabled")
+		}
+		if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(input.Body.Password)); err != nil {
+			return nil, huma.Error401Unauthorized("invalid email or password")
+		}
+
+		if err := h.userRepo.SetTelegramChatID(ctx, user.ID, chatID); err != nil {
+			return nil, huma.Error500InternalServerError("failed to save telegram_chat_id")
+		}
+		user.TelegramChatID = &chatID
+
+		return &struct {
+			Body struct {
+				User model.UserResponse `json:"user"`
+			}
+		}{
+			Body: struct {
+				User model.UserResponse `json:"user"`
+			}{
+				User: user.ToResponse(),
 			},
 		}, nil
 	})

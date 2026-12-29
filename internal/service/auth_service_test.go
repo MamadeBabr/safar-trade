@@ -17,7 +17,8 @@ type mockUserRepository struct {
 	createFn     func(ctx context.Context, user *model.User) (*model.User, error)
 	getByIDFn    func(ctx context.Context, id int64) (*model.User, error)
 	getByEmailFn func(ctx context.Context, email string) (*model.User, error)
-	updateFn     func(ctx context.Context, user *model.User) (*model.User, error)
+	updateFn            func(ctx context.Context, user *model.User) (*model.User, error)
+	setTelegramChatIDFn func(ctx context.Context, userID int64, chatID string) error
 }
 
 func (m *mockUserRepository) Create(ctx context.Context, user *model.User) (*model.User, error) {
@@ -46,6 +47,13 @@ func (m *mockUserRepository) Update(ctx context.Context, user *model.User) (*mod
 		return m.updateFn(ctx, user)
 	}
 	return nil, errors.New("updateFn not implemented")
+}
+
+func (m *mockUserRepository) SetTelegramChatID(ctx context.Context, userID int64, chatID string) error {
+	if m.setTelegramChatIDFn != nil {
+		return m.setTelegramChatIDFn(ctx, userID, chatID)
+	}
+	return errors.New("setTelegramChatIDFn not implemented")
 }
 
 type mockSessionRepository struct {

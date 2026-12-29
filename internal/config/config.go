@@ -44,8 +44,12 @@ type Config struct {
 	JWTRefreshTTL        time.Duration // Session/refresh token lifetime (default 7d)
 	SubscriptionCacheTTL time.Duration // Redis subscription status cache TTL
 	GeminiAPIKey         string        // Gemini API key for AI chart assistant
-	GeminiModel          string        // Gemini model name (default gemini-4-hydrogen)
-	AlertWebhookURL      string        // Optional webhook URL invoked when a price alert triggers
+	GeminiModel           string        // Gemini model name (default gemini-4-hydrogen)
+	AlertWebhookURL       string        // Optional webhook URL invoked when a price alert triggers
+	TelegramGatewayURL    string        // Optional standalone telegram-gateway base URL (empty = disabled)
+	TelegramGatewayToken  string        // Optional Bearer token for telegram-gateway
+	TelegramDefaultChatID string        // Optional default chat ID for alert notifications
+	ChartAPIURL           string        // Optional svg-lib POST /chart endpoint URL (empty = disabled)
 }
 
 // Load reads configuration from environment variables, falling back to sensible defaults.
@@ -80,8 +84,12 @@ func Load() (*Config, error) {
 		JWTRefreshTTL:        getEnvAsDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
 		SubscriptionCacheTTL: getEnvAsDuration("SUBSCRIPTION_CACHE_TTL", 15*time.Minute),
 		GeminiAPIKey:         getEnv("GEMINI_API_KEY", ""),
-		GeminiModel:          getEnv("GEMINI_MODEL", "gemini-4-hydrogen"),
-		AlertWebhookURL:      getEnv("ALERT_WEBHOOK_URL", ""),
+		GeminiModel:           getEnv("GEMINI_MODEL", "gemini-4-hydrogen"),
+		AlertWebhookURL:       getEnv("ALERT_WEBHOOK_URL", ""),
+		TelegramGatewayURL:    getEnv("TELEGRAM_GATEWAY_URL", ""),
+		TelegramGatewayToken:  getEnv("TELEGRAM_GATEWAY_TOKEN", ""),
+		TelegramDefaultChatID: getEnv("TG_DEFAULT_CHAT_ID", ""),
+		ChartAPIURL:           getEnv("CHART_API_URL", ""),
 	}
 
 	if err := cfg.validate(); err != nil {

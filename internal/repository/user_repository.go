@@ -18,6 +18,7 @@ type UserRepository interface {
 	GetByID(ctx context.Context, id int64) (*model.User, error)
 	GetByEmail(ctx context.Context, email string) (*model.User, error)
 	Update(ctx context.Context, user *model.User) (*model.User, error)
+	SetTelegramChatID(ctx context.Context, userID int64, chatID string) error
 }
 
 type pgUserRepository struct {
@@ -35,7 +36,7 @@ func (r *pgUserRepository) Create(ctx context.Context, user *model.User) (*model
 	query := `
 		INSERT INTO users (email, name, password_hash, role, is_active, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
-		RETURNING id, email, name, password_hash, role, is_active, created_at, updated_at;
+		RETURNING id, email, name, password_hash, role, is_active, telegram_chat_id, created_at, updated_at;
 	`
 
 	created := &model.User{}
@@ -52,6 +53,7 @@ func (r *pgUserRepository) Create(ctx context.Context, user *model.User) (*model
 		&created.PasswordHash,
 		&created.Role,
 		&created.IsActive,
+		&created.TelegramChatID,
 		&created.CreatedAt,
 		&created.UpdatedAt,
 	)
@@ -69,7 +71,7 @@ func (r *pgUserRepository) Create(ctx context.Context, user *model.User) (*model
 
 func (r *pgUserRepository) GetByID(ctx context.Context, id int64) (*model.User, error) {
 	query := `
-		SELECT id, email, name, password_hash, role, is_active, created_at, updated_at
+		SELECT id, email, name, password_hash, role, is_active, telegram_chat_id, created_at, updated_at
 		FROM users
 		WHERE id = $1;
 	`
@@ -82,6 +84,7 @@ func (r *pgUserRepository) GetByID(ctx context.Context, id int64) (*model.User, 
 		&u.PasswordHash,
 		&u.Role,
 		&u.IsActive,
+		&u.TelegramChatID,
 		&u.CreatedAt,
 		&u.UpdatedAt,
 	)
@@ -98,7 +101,7 @@ func (r *pgUserRepository) GetByID(ctx context.Context, id int64) (*model.User, 
 
 func (r *pgUserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
 	query := `
-		SELECT id, email, name, password_hash, role, is_active, created_at, updated_at
+		SELECT id, email, name, password_hash, role, is_active, telegram_chat_id, created_at, updated_at
 		FROM users
 		WHERE LOWER(email) = LOWER($1);
 	`
@@ -111,6 +114,7 @@ func (r *pgUserRepository) GetByEmail(ctx context.Context, email string) (*model
 		&u.PasswordHash,
 		&u.Role,
 		&u.IsActive,
+		&u.TelegramChatID,
 		&u.CreatedAt,
 		&u.UpdatedAt,
 	)
@@ -130,7 +134,7 @@ func (r *pgUserRepository) Update(ctx context.Context, user *model.User) (*model
 		UPDATE users
 		SET name = $2, role = $3, is_active = $4, updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, email, name, password_hash, role, is_active, created_at, updated_at;
+		RETURNING id, email, name, password_hash, role, is_active, telegram_chat_id, created_at, updated_at;
 	`
 
 	updated := &model.User{}
@@ -146,6 +150,7 @@ func (r *pgUserRepository) Update(ctx context.Context, user *model.User) (*model
 		&updated.PasswordHash,
 		&updated.Role,
 		&updated.IsActive,
+		&updated.TelegramChatID,
 		&updated.CreatedAt,
 		&updated.UpdatedAt,
 	)
@@ -158,4 +163,26 @@ func (r *pgUserRepository) Update(ctx context.Context, user *model.User) (*model
 	}
 
 	return updated, nil
+}
+
+func (r *pgUserRepository) SetTelegramChatID(ctx context.Context, userID int64, chatID string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE users SET telegram_chat_id = NULL WHERE telegram_chat_id = $2 AND id <> $1`, userID, chatID); err != nil {
+		return fmt.Errorf("failed to clear previous telegram_chat_id link: %w", err)
+	}
+
+	tag, err := tx.Exec(ctx, `UPDATE users SET telegram_chat_id = $2, updated_at = NOW() WHERE id = $1`, userID, chatID)
+	if err != nil {
+		return fmt.Errorf("failed to set telegram_chat_id: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+
+	return tx.Commit(ctx)
 }
