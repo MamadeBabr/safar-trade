@@ -30,7 +30,7 @@ const state = {
   ],
   tickers: {},             // Map: symbol -> { o, h, l, c, v, t, is_closed }
   selectedSymbol: 'BTCUSDT',
-  selectedTimeframe: '15m',
+  selectedTimeframe: '1m',
   selectedCountback: 200,
 
   // Charting (Vela Charts - self-hosted)
@@ -961,16 +961,7 @@ function normalizeCandleBar(c) {
 
 const safarVelaProvider = {
   async getBars(ticker, timeframe, range = {}) {
-    if (typeof replayState !== 'undefined' && replayState.active && !range.to) {
-      const slice = replayState.bars.slice(0, replayState.cursor);
-      state.chartCandles = slice;
-      if (slice.length > 0) {
-        const last = slice[slice.length - 1];
-        updatePriceDisplay(last.close, last.time, last);
-      }
-      return slice;
-    }
-    const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '15m';
+    const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '1m';
     const symbol = String(ticker || state.selectedSymbol).toUpperCase();
     const limit = Math.min(Math.max(Number(range.limit || state.selectedCountback || 100), 1), 1000);
     const loader = document.getElementById('chart-loader');
@@ -1051,7 +1042,7 @@ const safarVelaProvider = {
 
   subscribe(ticker, timeframe, onBar) {
     const symbol = String(ticker || state.selectedSymbol).toUpperCase();
-    const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '15m';
+    const apiTf = VELA_TF_TO_API[timeframe] || state.selectedTimeframe || '1m';
     state.velaLiveSub = { symbol, timeframe: apiTf, fn: onBar };
     syncSubscriptionsForActiveTab();
     return () => {
@@ -1090,7 +1081,7 @@ function initChartIfNeeded() {
 
   state.chart = new VelaCtor(container, {
     // Do NOT pass 'safar:...' before registerProvider('safar', ...) runs!
-    timeframe: API_TF_TO_VELA[state.selectedTimeframe] || '15',
+    timeframe: API_TF_TO_VELA[state.selectedTimeframe] || '1',
     bars: 200,
     live: true,
     theme: velaTheme,
@@ -1119,12 +1110,197 @@ function initChartIfNeeded() {
   // Persist user drawings & layout changes to backend (cross-device sync)
   bindChartPersistenceListeners(state.chart);
 
+  // Mount live hovered-candle OHLC legend directly above Volume row
+  initChartHoverOhlc();
+
   // Responsive chart resize listener
   window.addEventListener('resize', () => {
     if (state.chart && typeof state.chart.resize === 'function') {
       state.chart.resize();
     }
   });
+}
+
+// =============================================================================
+// 6a. ON-CHART HOVERED CANDLE OHLC LEGEND (DIRECTLY ABOVE VOLUME)
+// =============================================================================
+const chartHoverOhlcState = {
+  el: null,
+  bound: false,
+  observer: null,
+  isHovering: false,
+  lastSig: '',
+  lastBar: null,
+};
+
+function createChartHoverOhlcEl() {
+  if (chartHoverOhlcState.el) return chartHoverOhlcState.el;
+  const el = document.createElement('div');
+  el.id = 'chart-hover-ohlc-bar';
+  el.className = 'chart-hover-ohlc-bar is-up';
+  el.innerHTML = [
+    '<span class="chart-hover-ohlc-item"><span class="chart-hover-ohlc-label">O</span><span class="chart-hover-ohlc-val" data-k="o">--</span></span>',
+    '<span class="chart-hover-ohlc-item"><span class="chart-hover-ohlc-label">H</span><span class="chart-hover-ohlc-val" data-k="h">--</span></span>',
+    '<span class="chart-hover-ohlc-item"><span class="chart-hover-ohlc-label">L</span><span class="chart-hover-ohlc-val" data-k="l">--</span></span>',
+    '<span class="chart-hover-ohlc-item"><span class="chart-hover-ohlc-label">C</span><span class="chart-hover-ohlc-val" data-k="c">--</span></span>',
+    '<span class="chart-hover-ohlc-chg" data-k="chg"></span>',
+  ].join('');
+  chartHoverOhlcState.el = el;
+  return el;
+}
+
+function mountChartHoverOhlcBar() {
+  const container = document.getElementById('candlestick-chart-container');
+  const wrapper = document.querySelector('#view-chart .chart-wrapper');
+  if (!container) return;
+
+  const el = createChartHoverOhlcEl();
+  const topLegend = container.querySelector('[data-vela-pane-at-top]');
+
+  if (topLegend) {
+    el.classList.remove('is-floating');
+    if (el.parentElement !== topLegend || topLegend.firstElementChild !== el) {
+      topLegend.prepend(el);
+    }
+  } else if (wrapper) {
+    el.classList.add('is-floating');
+    if (el.parentElement !== wrapper) {
+      wrapper.appendChild(el);
+    }
+  }
+}
+
+function renderChartHoverOhlc(bar, prevBar) {
+  const el = createChartHoverOhlcEl();
+  if (!bar) {
+    el.style.display = 'none';
+    return;
+  }
+
+  const o = Number(bar.open ?? bar.o);
+  const h = Number(bar.high ?? bar.h);
+  const l = Number(bar.low ?? bar.l);
+  const c = Number(bar.close ?? bar.c);
+  if (!Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c)) {
+    return;
+  }
+
+  const prevClose = prevBar ? Number(prevBar.close ?? prevBar.c) : o;
+  const base = Number.isFinite(prevClose) && prevClose > 0 ? prevClose : o;
+  const diff = c - base;
+  const pct = base > 0 ? (diff / base) * 100 : 0;
+  const isUp = c >= o;
+
+  const sig = `${o}|${h}|${l}|${c}|${base}|${isUp ? 1 : 0}`;
+  if (sig === chartHoverOhlcState.lastSig) return;
+  chartHoverOhlcState.lastSig = sig;
+  chartHoverOhlcState.lastBar = bar;
+
+  el.style.display = 'inline-flex';
+  el.classList.toggle('is-up', isUp);
+  el.classList.toggle('is-down', !isUp);
+
+  const oEl = el.querySelector('[data-k="o"]');
+  const hEl = el.querySelector('[data-k="h"]');
+  const lEl = el.querySelector('[data-k="l"]');
+  const cEl = el.querySelector('[data-k="c"]');
+  const chgEl = el.querySelector('[data-k="chg"]');
+
+  if (oEl) oEl.textContent = formatPrice(o);
+  if (hEl) hEl.textContent = formatPrice(h);
+  if (lEl) lEl.textContent = formatPrice(l);
+  if (cEl) cEl.textContent = formatPrice(c);
+  if (chgEl) {
+    const sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
+    chgEl.textContent = `${sign}${formatPrice(Math.abs(diff))} (${sign}${Math.abs(pct).toFixed(2)}%)`;
+  }
+}
+
+function getHoveredVelaBar(clientX, clientY) {
+  const orch = state.chart && state.chart.orchestrator;
+  const renderer = orch && orch.renderer;
+  const coords = renderer && renderer.coords;
+  const plotEl = renderer && renderer.plot;
+  const bars = orch && Array.isArray(orch.rawBars) ? orch.rawBars : [];
+  if (!coords || !plotEl || bars.length === 0 || typeof coords.xToLogical !== 'function') {
+    return null;
+  }
+
+  const rect = plotEl.getBoundingClientRect();
+  const localX = clientX - rect.left;
+  const localY = clientY - rect.top;
+  if (localX < 0 || localX > rect.width || localY < 0 || localY > rect.height) {
+    return null;
+  }
+
+  const idx = Math.round(coords.xToLogical(localX));
+  if (idx < 0 || idx >= bars.length) return null;
+
+  return {
+    bar: bars[idx],
+    prevBar: idx > 0 ? bars[idx - 1] : null,
+  };
+}
+
+function refreshChartHoverOhlc() {
+  const orch = state.chart && state.chart.orchestrator;
+  const bars = orch && Array.isArray(orch.rawBars) ? orch.rawBars : [];
+  if (bars.length > 0) {
+    const lastIdx = bars.length - 1;
+    renderChartHoverOhlc(bars[lastIdx], lastIdx > 0 ? bars[lastIdx - 1] : null);
+  }
+}
+
+function initChartHoverOhlc() {
+  const container = document.getElementById('candlestick-chart-container');
+  if (!container) return;
+
+  mountChartHoverOhlcBar();
+  refreshChartHoverOhlc();
+
+  if (chartHoverOhlcState.bound) return;
+  chartHoverOhlcState.bound = true;
+
+  container.addEventListener('pointermove', (e) => {
+    const hit = getHoveredVelaBar(e.clientX, e.clientY);
+    if (hit) {
+      chartHoverOhlcState.isHovering = true;
+      renderChartHoverOhlc(hit.bar, hit.prevBar);
+    } else if (chartHoverOhlcState.isHovering) {
+      chartHoverOhlcState.isHovering = false;
+      refreshChartHoverOhlc();
+    }
+  }, { passive: true });
+
+  container.addEventListener('pointerleave', () => {
+    chartHoverOhlcState.isHovering = false;
+    refreshChartHoverOhlc();
+  }, { passive: true });
+
+  // Keep bar mounted at top of Vela's price-pane legend if Vela recreates it
+  if (!chartHoverOhlcState.observer && typeof MutationObserver !== 'undefined') {
+    chartHoverOhlcState.observer = new MutationObserver(() => {
+      const topLegend = container.querySelector('[data-vela-pane-at-top]');
+      const el = chartHoverOhlcState.el;
+      if (topLegend && el && (el.parentElement !== topLegend || topLegend.firstElementChild !== el)) {
+        mountChartHoverOhlcBar();
+      }
+    });
+    chartHoverOhlcState.observer.observe(container, { childList: true, subtree: true });
+  }
+
+  if (state.chart && typeof state.chart.on === 'function') {
+    state.chart.on('load:end', () => {
+      mountChartHoverOhlcBar();
+      if (!chartHoverOhlcState.isHovering) refreshChartHoverOhlc();
+    });
+    state.chart.on('market:changed', () => {
+      chartHoverOhlcState.isHovering = false;
+      chartHoverOhlcState.lastSig = '';
+      mountChartHoverOhlcBar();
+      refreshChartHoverOhlc();
+    });
+  }
 }
 
 // =============================================================================
@@ -1571,7 +1747,7 @@ async function loadCandleHistory() {
   const symbol = state.selectedSymbol;
   const tf = state.selectedTimeframe;
   const countback = state.selectedCountback;
-  const velaTf = API_TF_TO_VELA[tf] || '15';
+  const velaTf = API_TF_TO_VELA[tf] || '1';
   const loadId = ++state.chartLoadId;
 
   state.isChartLoading = true;
@@ -1607,6 +1783,8 @@ async function loadCandleHistory() {
         restoreSavedIndicators(toRestore);
       }
       updateIndicatorsCountBadge();
+      mountChartHoverOhlcBar();
+      refreshChartHoverOhlc();
     }
   } catch (err) {
     console.error('Vela chart market load error:', err);
@@ -1691,6 +1869,12 @@ function updatePriceDisplay(price, timestamp, bar) {
     }
     if (priceElem && Number.isFinite(o) && o > 0) {
       priceElem.className = `price-val font-mono ${dirClass}`;
+    }
+    if (typeof chartHoverOhlcState !== 'undefined' && !chartHoverOhlcState.isHovering) {
+      const orch = state.chart && state.chart.orchestrator;
+      const rawBars = orch && Array.isArray(orch.rawBars) ? orch.rawBars : [];
+      const prevBar = rawBars.length >= 2 ? rawBars[rawBars.length - 2] : null;
+      renderChartHoverOhlc(bar, prevBar);
     }
   }
   if (timeElem && timestamp) {

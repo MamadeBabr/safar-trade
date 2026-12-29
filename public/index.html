@@ -138,9 +138,9 @@
           <!-- Timeframe & Bar Controls -->
           <div class="chart-toolbar">
             <div class="btn-group" id="timeframe-selector">
-              <button class="tf-btn" data-tf="1m" onclick="setTimeframe('1m')">1m</button>
+              <button class="tf-btn active" data-tf="1m" onclick="setTimeframe('1m')">1m</button>
               <button class="tf-btn" data-tf="5m" onclick="setTimeframe('5m')">5m</button>
-              <button class="tf-btn active" data-tf="15m" onclick="setTimeframe('15m')">15m</button>
+              <button class="tf-btn" data-tf="15m" onclick="setTimeframe('15m')">15m</button>
               <button class="tf-btn" data-tf="30m" onclick="setTimeframe('30m')">30m</button>
               <button class="tf-btn" data-tf="60m" onclick="setTimeframe('60m')">1h</button>
               <button class="tf-btn" data-tf="240m" onclick="setTimeframe('240m')">4h</button>
@@ -158,28 +158,95 @@
           </div>
         </div>
 
-        <!-- Replay Toolbar (visible only in Replay Mode) -->
+        <!-- TradingView-Style Replay Toolbar (visible during Replay Mode / picking) -->
         <div id="replay-toolbar" class="replay-toolbar" style="display:none;">
-          <span class="badge badge-warning">⏪ REPLAY MODE</span>
-          <button type="button" id="replay-play-btn" class="btn btn-xs btn-primary" onclick="toggleReplayPlay()">▶
-            Play</button>
-          <button type="button" class="btn btn-xs btn-outline" onclick="stepReplayForward()">⏭ Step +1</button>
-          <select class="select-dropdown-sm" onchange="setReplaySpeed(this.value)" aria-label="Replay speed">
-            <option value="1200">0.5x</option>
-            <option value="800" selected>1x</option>
-            <option value="400">2x</option>
-            <option value="180">5x</option>
-            <option value="80">10x</option>
-          </select>
-          <span id="replay-progress-label" class="font-mono replay-progress">Bar 0 / 0</span>
-          <button type="button" class="btn btn-xs btn-danger-outline" style="margin-left:auto;"
-            onclick="stopReplayMode()">Exit Replay</button>
+          <span id="replay-mode-badge" class="badge badge-warning">⏪ REPLAY</span>
+
+          <div class="replay-pick-group">
+            <button type="button" id="replay-jump-btn" class="btn btn-xs btn-outline"
+              title="Click a bar on the chart to set replay start (Jump to Bar)"
+              onclick="enterReplayPickMode('start')">✂ Start</button>
+            <button type="button" id="replay-end-pick-btn" class="btn btn-xs btn-outline"
+              title="Click a bar on the chart to set an optional replay end bar"
+              onclick="enterReplayPickMode('end')">🏁 End</button>
+            <button type="button" id="replay-clear-end-btn" class="btn btn-xs replay-clear-end-btn"
+              title="Clear selected end bar" style="display:none;" onclick="clearReplayEnd()">×</button>
+            <div class="replay-range-wrap">
+              <button type="button" id="replay-range-btn" class="btn btn-xs btn-outline"
+                title="Choose exact start and end dates" onclick="toggleReplayRangePopover(event)">📅 Range</button>
+              <div id="replay-range-popover" class="replay-range-popover" style="display:none;"
+                onclick="event.stopPropagation()">
+                <div class="replay-range-title">Replay Range</div>
+                <div class="replay-range-presets">
+                  <button type="button" class="btn btn-xs btn-outline" onclick="applyReplayPreset('100bars')">Last 100 bars</button>
+                  <button type="button" class="btn btn-xs btn-outline" onclick="applyReplayPreset('24h')">Last 24h</button>
+                  <button type="button" class="btn btn-xs btn-outline" onclick="applyReplayPreset('7d')">Last 7d</button>
+                </div>
+                <label class="replay-range-field">
+                  <span>Start (From)</span>
+                  <input type="datetime-local" id="replay-from-input" class="form-control">
+                </label>
+                <label class="replay-range-field">
+                  <span>End (To, optional)</span>
+                  <input type="datetime-local" id="replay-to-input" class="form-control">
+                </label>
+                <div class="replay-range-actions">
+                  <button type="button" class="btn btn-xs btn-outline" onclick="clearReplayEnd(); syncReplayRangeInputs();">Clear End</button>
+                  <button type="button" class="btn btn-xs btn-primary" onclick="applyReplayRangeFromInputs()">Apply</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="replay-divider"></div>
+
+          <div class="replay-transport">
+            <button type="button" id="replay-back-btn" class="btn btn-xs btn-outline" title="Step back 1 bar"
+              onclick="stepReplayBackward()" disabled>⏮</button>
+            <button type="button" id="replay-play-btn" class="btn btn-xs btn-primary"
+              onclick="toggleReplayPlay()" disabled>▶ Play</button>
+            <button type="button" id="replay-step-btn" class="btn btn-xs btn-outline" title="Step forward 1 bar"
+              onclick="stepReplayForward()" disabled>⏭</button>
+            <select id="replay-speed-select" class="select-dropdown-sm" onchange="setReplaySpeed(this.value)"
+              aria-label="Replay speed">
+              <option value="1600">0.5x</option>
+              <option value="800" selected>1x</option>
+              <option value="400">2x</option>
+              <option value="180">5x</option>
+              <option value="80">10x</option>
+              <option value="40">20x</option>
+            </select>
+          </div>
+
+          <div class="replay-scrubber-wrap" id="replay-scrubber-wrap" style="display:none;">
+            <input type="range" id="replay-scrubber" class="replay-scrubber" min="0" max="0" value="0"
+              aria-label="Replay position" oninput="onReplayScrubInput(this.value)"
+              onchange="onReplayScrubChange(this.value)">
+          </div>
+
+          <span id="replay-progress-label" class="font-mono replay-progress">Click a bar to start</span>
+
+          <button type="button" class="btn btn-xs btn-danger-outline replay-exit-btn"
+            onclick="stopReplayMode()">Exit</button>
         </div>
 
         <!-- Chart + Toggleable Right Side Pane (Watchlist & Economic Events) -->
         <div class="chart-workspace">
           <div class="chart-wrapper">
             <div id="candlestick-chart-container" class="chart-container"></div>
+            <div id="replay-pick-overlay" class="replay-pick-overlay" style="display:none;">
+              <div id="replay-window-shade" class="replay-window-shade" style="display:none;"></div>
+              <div id="replay-pick-shade" class="replay-pick-shade" style="display:none;"></div>
+              <div id="replay-anchor-line" class="replay-cut-line" style="display:none;">
+                <span id="replay-anchor-pill" class="replay-cut-pill font-mono">START</span>
+              </div>
+              <div id="replay-pick-line" class="replay-cut-line" style="display:none;">
+                <span id="replay-pick-pill" class="replay-cut-pill font-mono">--</span>
+              </div>
+              <div id="replay-pick-hint" class="replay-pick-hint" style="display:none;">
+                Click a bar on the chart to start replay · Esc to cancel
+              </div>
+            </div>
             <div id="chart-loader" class="chart-loader" style="display:none;">Loading Candles...</div>
           </div>
 

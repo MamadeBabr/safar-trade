@@ -18,20 +18,34 @@ const demoState = {
 };
 
 const replayState = {
+  toolbarOpen: false,
   active: false,
   playing: false,
+  pickMode: null, // null | 'start' | 'end'
   speedMs: 800,
-  bars: [],
-  cursor: 0,
-  timer: null,
   symbol: null,
   timeframe: null,
+  startTime: null,
+  endTime: null,
+  cursorTime: null,
+  currentPrice: null,
+  allBars: [],
+  hoverBar: null,
+  pickingEndResume: null,
+  _suppressNextEnd: false,
+  _scrubbing: false,
+  _boundChart: null,
+  _unsubs: [],
+  _domBound: false,
+  _dragStart: null,
+  _lastClickSuppressed: false,
+  _popoverOutsideHandler: null,
 };
 
 function getDemoMarkPrice(symbol) {
   const sym = String(symbol || state.selectedSymbol || '').toUpperCase();
-  if (replayState.active && replayState.symbol === sym && replayState.cursor > 0 && replayState.bars.length > 0) {
-    return replayState.bars[Math.min(replayState.cursor - 1, replayState.bars.length - 1)].close;
+  if (replayState.active && replayState.symbol === sym && Number.isFinite(replayState.currentPrice) && replayState.currentPrice > 0) {
+    return replayState.currentPrice;
   }
   const live = Number(demoState.livePrices[sym] || 0);
   if (live > 0) return live;
@@ -935,10 +949,459 @@ function handleDemoWSUpdate(payload) {
 }
 
 // ==============================================================================
-// HISTORICAL CANDLE REPLAY CONTROLLER
+// TRADINGVIEW-STYLE HISTORICAL BAR REPLAY CONTROLLER (NATIVE VELA ENGINE)
 // ==============================================================================
+function getReplayPlotGeometry() {
+  const wrapper = document.querySelector('#view-chart .chart-wrapper');
+  const container = document.getElementById('candlestick-chart-container');
+  if (!wrapper || !container || !state.chart) return null;
+
+  const wrapperRect = wrapper.getBoundingClientRect();
+  const renderer = state.chart.orchestrator && state.chart.orchestrator.renderer;
+  const coords = renderer && renderer.coords;
+  const plotEl = renderer && renderer.plot;
+
+  if (plotEl && coords && typeof coords.xToLogical === 'function' && typeof coords.timeToX === 'function') {
+    const plotRect = plotEl.getBoundingClientRect();
+    if (plotRect.width > 0 && plotRect.height > 0) {
+      return {
+        wrapper,
+        wrapperRect,
+        plotEl,
+        plotRect,
+        left: plotRect.left - wrapperRect.left,
+        top: plotRect.top - wrapperRect.top,
+        width: plotRect.width,
+        height: plotRect.height,
+        coords,
+      };
+    }
+  }
+
+  // Fallback using public getVisibleRange() + container bounds
+  const cRect = container.getBoundingClientRect();
+  return {
+    wrapper,
+    wrapperRect,
+    plotEl: container,
+    plotRect: cRect,
+    left: cRect.left - wrapperRect.left,
+    top: cRect.top - wrapperRect.top,
+    width: cRect.width,
+    height: cRect.height,
+    coords: null,
+  };
+}
+
+function getAllReplayBars() {
+  const orch = state.chart && state.chart.orchestrator;
+  if (orch) {
+    const raw = Array.isArray(orch.rawBars) ? orch.rawBars : [];
+    const queue = Array.isArray(orch.replayQueue) ? orch.replayQueue : [];
+    if (raw.length > 0 || queue.length > 0) {
+      const merged = queue.length > 0 ? [...raw, ...queue] : raw;
+      if (merged.length >= replayState.allBars.length || !replayState.pickingEndResume) {
+        return merged;
+      }
+    }
+  }
+  return replayState.allBars || [];
+}
+
+function findReplayBarByTime(bars, timeMs) {
+  if (!Array.isArray(bars) || bars.length === 0 || !Number.isFinite(timeMs)) return null;
+  let lo = 0;
+  let hi = bars.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const t = bars[mid].time;
+    if (t === timeMs) return bars[mid];
+    if (t < timeMs) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  const cand = bars[Math.max(0, Math.min(bars.length - 1, lo - 1))];
+  return cand || null;
+}
+
+function findReplayBarIndex(bars, timeMs) {
+  if (!Array.isArray(bars) || bars.length === 0 || !Number.isFinite(timeMs)) return -1;
+  let lo = 0;
+  let hi = bars.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (bars[mid].time <= timeMs) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
+function timeToOverlayX(timeMs, geom) {
+  if (!geom || !Number.isFinite(timeMs)) return null;
+  if (geom.coords && typeof geom.coords.timeToX === 'function') {
+    const x = geom.coords.timeToX(timeMs);
+    return Number.isFinite(x) ? geom.left + x : null;
+  }
+  const vr = state.chart && typeof state.chart.getVisibleRange === 'function'
+    ? state.chart.getVisibleRange()
+    : null;
+  if (!vr || !(vr.to > vr.from)) return null;
+  const frac = (timeMs - vr.from) / (vr.to - vr.from);
+  return geom.left + frac * geom.width;
+}
+
+function clientXToReplayBar(clientX, geom) {
+  const bars = getAllReplayBars();
+  if (!geom || bars.length === 0) return null;
+  const localX = clientX - geom.plotRect.left;
+  if (localX < 0 || localX > geom.plotRect.width) return null;
+
+  if (geom.coords && typeof geom.coords.xToLogical === 'function' && geom.coords.barCount > 0) {
+    const logical = Math.round(geom.coords.xToLogical(localX));
+    const clampedIdx = Math.max(0, Math.min(geom.coords.barCount - 1, logical));
+    const t = geom.coords.logicalToTime(clampedIdx);
+    const bar = findReplayBarByTime(bars, t);
+    if (bar) return bar;
+  }
+
+  const vr = state.chart && typeof state.chart.getVisibleRange === 'function'
+    ? state.chart.getVisibleRange()
+    : null;
+  if (!vr || !(vr.to > vr.from)) return null;
+  const frac = Math.max(0, Math.min(1, localX / geom.plotRect.width));
+  const targetTime = vr.from + frac * (vr.to - vr.from);
+  return findReplayBarByTime(bars, targetTime);
+}
+
+function formatReplayTime(ms) {
+  if (!Number.isFinite(ms)) return '--';
+  const d = new Date(ms);
+  const tf = replayState.timeframe || state.selectedTimeframe || '15m';
+  const isDaily = tf === '1d' || tf === '1w' || tf === '1M';
+  if (isDaily) {
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function toDatetimeLocalValue(ms) {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatReplayPrice(p) {
+  const n = Number(p);
+  if (!Number.isFinite(n)) return '--';
+  if (n >= 1000) return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (n >= 1) return n.toFixed(4);
+  return n.toFixed(6);
+}
+
+function getReplayRangeIndices() {
+  const bars = getAllReplayBars();
+  if (bars.length === 0) return { bars, startIdx: 0, endIdx: 0, cursorIdx: 0 };
+  const startIdx = replayState.startTime != null
+    ? Math.max(0, findReplayBarIndex(bars, replayState.startTime))
+    : 0;
+  const endIdx = replayState.endTime != null
+    ? Math.max(startIdx, findReplayBarIndex(bars, replayState.endTime))
+    : bars.length - 1;
+  const rawCursorIdx = replayState.cursorTime != null
+    ? findReplayBarIndex(bars, replayState.cursorTime)
+    : startIdx;
+  const cursorIdx = Math.max(0, Math.min(bars.length - 1, rawCursorIdx < 0 ? startIdx : rawCursorIdx));
+  return { bars, startIdx, endIdx, cursorIdx };
+}
+
+function ensureReplayChartBindings() {
+  if (!state.chart || typeof state.chart.on !== 'function') return;
+  if (replayState._boundChart === state.chart) return;
+
+  // Clean up previous chart listeners if chart was recreated
+  for (const unsub of replayState._unsubs) {
+    try { if (typeof unsub === 'function') unsub(); } catch (_) {}
+  }
+  replayState._unsubs = [];
+  replayState._boundChart = state.chart;
+
+  replayState._unsubs.push(
+    state.chart.on('replay:start', (payload) => {
+      if (!payload) return;
+      replayState.active = true;
+      replayState.playing = false;
+      replayState.symbol = state.selectedSymbol;
+      replayState.timeframe = state.selectedTimeframe;
+      replayState.cursorTime = payload.cursorTime;
+      if (replayState.startTime == null) replayState.startTime = payload.cursorTime;
+      const bars = getAllReplayBars();
+      replayState.allBars = bars;
+      const bar = findReplayBarByTime(bars, payload.cursorTime);
+      if (bar) {
+        replayState.currentPrice = bar.close;
+        updatePriceDisplay(bar.close, bar.time, bar);
+      }
+      if (payload.clamped) {
+        showToast('Selected start time is before loaded history — clamped to earliest available bar.', 'warning');
+      }
+      updateDemoOrderPreview();
+      renderReplayUI();
+    }),
+
+    state.chart.on('replay:step', (payload) => {
+      if (!payload) return;
+      replayState.active = true;
+      replayState.cursorTime = payload.cursorTime;
+      const bars = getAllReplayBars();
+      replayState.allBars = bars;
+      const bar = findReplayBarByTime(bars, payload.cursorTime);
+      if (bar) {
+        replayState.currentPrice = bar.close;
+        updatePriceDisplay(bar.close, bar.time, bar);
+        updateDemoOrderPreview();
+        updateDemoLivePnL(replayState.symbol, bar.close);
+        forwardDemoReplayStep(bar);
+      }
+
+      // Enforce user-selected End boundary (without restoring Live / spoiling future bars!)
+      if (replayState.endTime != null) {
+        const nextBarTime = state.chart.replay && state.chart.replay.state
+          ? state.chart.replay.state.nextTime
+          : null;
+        if (payload.cursorTime >= replayState.endTime || (nextBarTime != null && nextBarTime > replayState.endTime)) {
+          if (state.chart.replay) state.chart.replay.pause();
+          replayState.playing = false;
+          showToast(`Replay reached end point (${formatReplayTime(payload.cursorTime)}).`, 'info', 3000);
+        }
+      }
+      renderReplayUI();
+    }),
+
+    state.chart.on('replay:play', () => {
+      replayState.playing = true;
+      renderReplayUI();
+    }),
+
+    state.chart.on('replay:pause', () => {
+      replayState.playing = false;
+      renderReplayUI();
+    }),
+
+    state.chart.on('replay:end', (payload) => {
+      if (replayState._suppressNextEnd) {
+        replayState._suppressNextEnd = false;
+        return;
+      }
+      const reason = payload && payload.reason;
+      replayState.active = false;
+      replayState.playing = false;
+      replayState.cursorTime = null;
+      replayState.currentPrice = null;
+
+      if (reason === 'finished') {
+        showToast('Replay reached the latest candle (back to Live).', 'info', 3000);
+        closeReplayToolbarState();
+      } else if (reason === 'market') {
+        closeReplayToolbarState();
+      } else if (reason === 'stopped' && !replayState.pickMode) {
+        closeReplayToolbarState();
+      }
+      renderReplayUI();
+    }),
+
+    state.chart.on('viewport:changed', () => {
+      if (shouldShowReplayOverlay()) {
+        renderReplayOverlay();
+      }
+    }),
+  );
+
+  if (!replayState._domBound) {
+    replayState._domBound = true;
+    const wrapper = document.querySelector('#view-chart .chart-wrapper');
+    if (wrapper) {
+      wrapper.addEventListener('pointerdown', onReplayWrapperPointerDown, true);
+      wrapper.addEventListener('pointermove', onReplayWrapperPointerMove, true);
+      wrapper.addEventListener('pointerup', onReplayWrapperPointerUp, true);
+      wrapper.addEventListener('pointerleave', onReplayWrapperPointerLeave, true);
+      wrapper.addEventListener('click', onReplayWrapperClick, true);
+    }
+    document.addEventListener('keydown', onReplayKeyDown);
+    window.addEventListener('resize', () => {
+      if (shouldShowReplayOverlay()) renderReplayOverlay();
+    });
+  }
+}
+
+function shouldShowReplayOverlay() {
+  if (replayState.pickMode) return true;
+  if (replayState.toolbarOpen && !replayState.active && (replayState.startTime != null || replayState.endTime != null)) {
+    return true;
+  }
+  return false;
+}
+
+function closeReplayToolbarState() {
+  replayState.toolbarOpen = false;
+  replayState.active = false;
+  replayState.playing = false;
+  replayState.pickMode = null;
+  replayState.startTime = null;
+  replayState.endTime = null;
+  replayState.cursorTime = null;
+  replayState.currentPrice = null;
+  replayState.hoverBar = null;
+  replayState.pickingEndResume = null;
+  closeReplayRangePopover();
+}
+
+function isEventInsideChartPlot(e) {
+  const geom = getReplayPlotGeometry();
+  if (!geom) return false;
+  return (
+    e.clientX >= geom.plotRect.left &&
+    e.clientX <= geom.plotRect.right &&
+    e.clientY >= geom.plotRect.top &&
+    e.clientY <= geom.plotRect.bottom
+  );
+}
+
+function onReplayWrapperPointerDown(e) {
+  if (!replayState.pickMode) return;
+  if (e.button !== 0) return;
+  replayState._dragStart = { x: e.clientX, y: e.clientY };
+  replayState._lastClickSuppressed = false;
+}
+
+function onReplayWrapperPointerMove(e) {
+  if (!replayState.pickMode) return;
+  if (replayState._dragStart) {
+    const dist = Math.hypot(e.clientX - replayState._dragStart.x, e.clientY - replayState._dragStart.y);
+    if (dist > 5) {
+      replayState._lastClickSuppressed = true;
+    }
+  }
+  const geom = getReplayPlotGeometry();
+  if (!geom || !isEventInsideChartPlot(e)) {
+    replayState.hoverBar = null;
+    renderReplayOverlay();
+    return;
+  }
+  replayState.hoverBar = clientXToReplayBar(e.clientX, geom);
+  renderReplayOverlay();
+}
+
+function onReplayWrapperPointerUp() {
+  if (!replayState.pickMode) return;
+  replayState._dragStart = null;
+}
+
+function onReplayWrapperPointerLeave() {
+  if (!replayState.pickMode) return;
+  replayState.hoverBar = null;
+  renderReplayOverlay();
+}
+
+function onReplayWrapperClick(e) {
+  if (!replayState.pickMode) return;
+  if (replayState._lastClickSuppressed) {
+    replayState._lastClickSuppressed = false;
+    return;
+  }
+  if (!isEventInsideChartPlot(e)) return;
+
+  const geom = getReplayPlotGeometry();
+  const bar = clientXToReplayBar(e.clientX, geom);
+  if (!bar) return;
+
+  // Swallow click so it doesn't select drawings underneath while picking replay cut bar
+  e.preventDefault();
+  e.stopPropagation();
+
+  if (replayState.pickMode === 'start') {
+    if (replayState.endTime != null && bar.time >= replayState.endTime) {
+      showToast('Start bar must be before the selected End bar (End cleared).', 'warning');
+      replayState.endTime = null;
+    }
+    replayState.pickMode = null;
+    replayState.hoverBar = null;
+    replayState.pickingEndResume = null;
+    replayState.startTime = bar.time;
+    const endHint = replayState.endTime != null
+      ? ` → ${formatReplayTime(replayState.endTime)}. Press Play to start.`
+      : '. Pick End or press Play to start.';
+    showToast(`Start set to ${formatReplayTime(bar.time)}${endHint}`, 'success', 3000);
+    renderReplayUI();
+  } else if (replayState.pickMode === 'end') {
+    const anchorStart = replayState.pickingEndResume
+      ? replayState.pickingEndResume.cursorTime
+      : replayState.startTime;
+    if (anchorStart != null && bar.time <= anchorStart) {
+      showToast('End bar must be after the Start / current bar.', 'warning');
+      return;
+    }
+    replayState.endTime = bar.time;
+    replayState.pickingEndResume = null;
+    replayState.hoverBar = null;
+    if (replayState.startTime == null) {
+      replayState.pickMode = 'start';
+      showToast(`End set to ${formatReplayTime(bar.time)} — now click a bar for Start.`, 'success', 3000);
+    } else {
+      replayState.pickMode = null;
+      showToast(`Range set: ${formatReplayTime(replayState.startTime)} → ${formatReplayTime(bar.time)}. Press Play to start.`, 'success', 3000);
+    }
+    renderReplayUI();
+  }
+}
+
+function onReplayKeyDown(e) {
+  if (e.key !== 'Escape') return;
+  if (!replayState.toolbarOpen) return;
+
+  const pop = document.getElementById('replay-range-popover');
+  if (pop && pop.style.display !== 'none') {
+    closeReplayRangePopover();
+    e.stopPropagation();
+    return;
+  }
+
+  if (replayState.pickMode) {
+    e.stopPropagation();
+    cancelReplayPickMode();
+  }
+}
+
+function cancelReplayPickMode() {
+  const resume = replayState.pickingEndResume;
+  replayState.pickingEndResume = null;
+  replayState.pickMode = null;
+  replayState.hoverBar = null;
+
+  if (resume) {
+    startReplayAt(resume.cursorTime, { keepStart: true, keepEnd: true, silent: true });
+    return;
+  }
+
+  if (!replayState.active && replayState.startTime == null && replayState.endTime == null) {
+    stopReplayMode();
+    return;
+  }
+  renderReplayUI();
+}
+
 async function toggleReplayMode() {
-  if (replayState.active) {
+  if (replayState.toolbarOpen || replayState.active) {
     stopReplayMode();
     return;
   }
@@ -946,124 +1409,649 @@ async function toggleReplayMode() {
     openAuthModal('login');
     return;
   }
-  const symbol = state.selectedSymbol;
-  const tf = state.selectedTimeframe || '15m';
-  try {
-    const res = await apiCall(`/api/v1/data/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(tf)}&countback=300`);
-    const bars = (res?.candles || []).map(normalizeCandleBar).filter(b => Number.isFinite(b.time) && b.time > 0).sort((a, b) => a.time - b.time);
-    if (bars.length < 30) {
-      showToast('Need at least 30 historical candles to start Replay.', 'warning');
-      return;
+  if (!state.chart || !state.chart.replay) {
+    showToast('Chart is still loading — try Replay again in a moment.', 'warning');
+    return;
+  }
+
+  ensureReplayChartBindings();
+  const bars = getAllReplayBars();
+  if (bars.length < 5) {
+    showToast('Need historical candles loaded on the chart to start Replay.', 'warning');
+    return;
+  }
+
+  replayState.toolbarOpen = true;
+  replayState.symbol = state.selectedSymbol;
+  replayState.timeframe = state.selectedTimeframe;
+  replayState.allBars = bars;
+  replayState.startTime = null;
+  replayState.endTime = null;
+  replayState.cursorTime = null;
+  replayState.pickMode = 'start';
+  replayState.hoverBar = null;
+
+  renderReplayUI();
+  showToast('Click any bar on the chart to start replay (or click End / Range).', 'info', 3500);
+}
+
+function enterReplayPickMode(mode) {
+  if (!state.chart || !state.chart.replay) return;
+  ensureReplayChartBindings();
+  closeReplayRangePopover();
+
+  // Clicking active pick button again cancels picking
+  if (replayState.pickMode === mode) {
+    cancelReplayPickMode();
+    return;
+  }
+
+  replayState.toolbarOpen = true;
+  replayState.hoverBar = null;
+
+  // Whenever editing the range (Start or End), show the full uncut chart so nothing is hidden!
+  if (replayState.active && state.chart.replay.state && state.chart.replay.state.active) {
+    const savedCursor = replayState.cursorTime || replayState.startTime;
+    replayState.allBars = getAllReplayBars();
+    if (mode === 'end') {
+      replayState.pickingEndResume = { cursorTime: savedCursor, wasPlaying: replayState.playing };
     }
-    replayState.active = true;
+    replayState._suppressNextEnd = true;
+    state.chart.replay.stop();
+    replayState.active = false;
     replayState.playing = false;
-    replayState.bars = bars;
-    replayState.symbol = symbol;
-    replayState.timeframe = tf;
-    replayState.cursor = Math.floor(bars.length * 0.45);
+  }
 
-    const barEl = document.getElementById('replay-toolbar');
-    if (barEl) barEl.style.display = 'flex';
-    const toggleBtn = document.getElementById('replay-toggle-btn');
-    if (toggleBtn) toggleBtn.classList.add('active');
+  replayState.pickMode = mode === 'end' ? 'end' : 'start';
+  if (mode === 'start') {
+    replayState.pickingEndResume = null;
+  }
 
-    loadCandleHistory();
-    renderReplayProgress();
-    showToast(`Replay started on ${symbol} (${tf}) — bar ${replayState.cursor}/${replayState.bars.length}`, 'success');
+  renderReplayUI();
+}
+
+function clearReplayEnd() {
+  replayState.endTime = null;
+  renderReplayUI();
+  showToast('Replay end limit cleared (plays to live edge).', 'info', 2200);
+}
+
+async function startReplayAt(fromTimeMs, opts = {}) {
+  if (!state.chart || !state.chart.replay || !Number.isFinite(fromTimeMs)) return;
+  ensureReplayChartBindings();
+
+  const { keepStart = false, keepEnd = false, silent = false, autoPlay = false } = opts;
+  if (!keepStart) replayState.startTime = fromTimeMs;
+  if (!keepEnd) replayState.endTime = null;
+  replayState.symbol = state.selectedSymbol;
+  replayState.timeframe = state.selectedTimeframe;
+
+  try {
+    await state.chart.replay.start({ from: fromTimeMs });
+    if (replayState.startTime == null) replayState.startTime = fromTimeMs;
+    replayState.allBars = getAllReplayBars();
+    if (autoPlay && state.chart.replay) {
+      state.chart.replay.play(replayState.speedMs);
+      replayState.playing = true;
+    }
+    renderReplayUI();
+    if (!silent) {
+      const endLabel = replayState.endTime != null ? ` → ${formatReplayTime(replayState.endTime)}` : '';
+      showToast(`Replay started at ${formatReplayTime(replayState.cursorTime || fromTimeMs)}${endLabel}`, 'success', 2800);
+    }
   } catch (err) {
-    showToast(err.message || 'Could not start replay mode', 'error');
+    showToast(err.message || 'Could not start replay at selected bar', 'error');
   }
 }
 
 function stopReplayMode() {
-  pauseReplay();
-  replayState.active = false;
-  replayState.bars = [];
-  replayState.cursor = 0;
-  const barEl = document.getElementById('replay-toolbar');
-  if (barEl) barEl.style.display = 'none';
-  const toggleBtn = document.getElementById('replay-toggle-btn');
-  if (toggleBtn) toggleBtn.classList.remove('active');
-  loadCandleHistory();
-  showToast('Exited Replay Mode (back to Live).', 'info', 2000);
+  const wasActive = replayState.active;
+  replayState._suppressNextEnd = false;
+  if (state.chart && state.chart.replay && state.chart.replay.state && state.chart.replay.state.active) {
+    state.chart.replay.stop();
+  }
+  closeReplayToolbarState();
+  renderReplayUI();
+  if (wasActive) {
+    showToast('Exited Replay Mode (back to Live).', 'info', 2000);
+  }
 }
 
-function toggleReplayPlay() {
-  if (!replayState.active) return;
+async function toggleReplayPlay() {
+  if (!state.chart || !state.chart.replay) return;
+  if (!replayState.active) {
+    if (replayState.startTime != null) {
+      replayState.pickMode = null;
+      replayState.hoverBar = null;
+      replayState.pickingEndResume = null;
+      await startReplayAt(replayState.startTime, { keepStart: true, keepEnd: true, autoPlay: true });
+    } else {
+      showToast('Pick a Start bar on the chart first (or use Range).', 'warning', 2500);
+    }
+    return;
+  }
   if (replayState.playing) {
-    pauseReplay();
+    state.chart.replay.pause();
   } else {
-    replayState.playing = true;
-    const btn = document.getElementById('replay-play-btn');
-    if (btn) btn.textContent = '⏸ Pause';
-    replayState.timer = setInterval(stepReplayForward, replayState.speedMs);
+    if (replayState.endTime != null && replayState.cursorTime != null && replayState.cursorTime >= replayState.endTime) {
+      showToast('Already at the selected End bar. Pick a later End, clear End, or step back.', 'info', 3000);
+      return;
+    }
+    state.chart.replay.play(replayState.speedMs);
   }
 }
 
 function pauseReplay() {
-  replayState.playing = false;
-  if (replayState.timer) {
-    clearInterval(replayState.timer);
-    replayState.timer = null;
+  if (state.chart && state.chart.replay) {
+    state.chart.replay.pause();
   }
-  const btn = document.getElementById('replay-play-btn');
-  if (btn) btn.textContent = '▶ Play';
+  replayState.playing = false;
+  renderReplayUI();
 }
 
 function setReplaySpeed(ms) {
   replayState.speedMs = Number(ms) || 800;
-  if (replayState.playing) {
-    pauseReplay();
-    toggleReplayPlay();
+  if (state.chart && state.chart.replay && replayState.playing) {
+    state.chart.replay.play(replayState.speedMs);
   }
 }
 
 async function stepReplayForward() {
-  if (!replayState.active) return;
-  if (replayState.cursor >= replayState.bars.length) {
-    pauseReplay();
-    showToast('Replay reached the end of loaded candles.', 'info');
+  if (!state.chart || !state.chart.replay) return;
+  if (!replayState.active) {
+    if (replayState.startTime != null) {
+      replayState.pickMode = null;
+      replayState.hoverBar = null;
+      replayState.pickingEndResume = null;
+      await startReplayAt(replayState.startTime, { keepStart: true, keepEnd: true });
+    }
     return;
   }
-  const bar = replayState.bars[replayState.cursor];
-  replayState.cursor++;
-  if (state.velaLiveSub && typeof state.velaLiveSub.fn === 'function') {
-    state.velaLiveSub.fn(bar);
-  }
-  updatePriceDisplay(bar.close, bar.time, bar);
-  renderReplayProgress();
-  updateDemoOrderPreview();
-  updateDemoLivePnL(replayState.symbol, bar.close);
-
-  // If user has an active replay-mode demo account, step server-side triggers!
-  if (demoState.activeAccountId && demoState.summary && demoState.summary.account.mode === 'replay' && demoState.summary.account.status === 'active') {
-    try {
-      const res = await apiCall(`/api/v1/demo/accounts/${demoState.activeAccountId}/replay/step`, {
-        method: 'POST',
-        body: JSON.stringify({
-          symbol: replayState.symbol,
-          low: bar.low,
-          high: bar.high,
-          close: bar.close,
-        }),
-      });
-      if (res.triggered_liquidations || res.triggered_stops || res.triggered_takes || res.filled_orders) {
-        showToast(
-          `Replay event: ${res.filled_orders} fill, ${res.triggered_takes} TP, ${res.triggered_stops} SL, ${res.triggered_liquidations} liq`,
-          res.triggered_liquidations ? 'error' : 'info',
-          3500
-        );
-        refreshDemoSummary(true);
-      } else {
-        renderDemoSubContent();
-      }
-    } catch (err) {
-      console.warn('Replay server step error:', err);
+  if (replayState.endTime != null) {
+    const nextBarTime = state.chart.replay.state ? state.chart.replay.state.nextTime : null;
+    if ((replayState.cursorTime != null && replayState.cursorTime >= replayState.endTime) ||
+        (nextBarTime != null && nextBarTime > replayState.endTime)) {
+      pauseReplay();
+      showToast(`Replay reached end point (${formatReplayTime(replayState.cursorTime)}).`, 'info', 2500);
+      return;
     }
   }
+  const ok = state.chart.replay.step();
+  if (!ok) {
+    pauseReplay();
+    showToast('Replay reached the end of loaded candles.', 'info');
+  }
+}
+
+async function stepReplayBackward() {
+  if (!state.chart || !state.chart.replay || !replayState.active) return;
+  if (replayState.playing) pauseReplay();
+  const { bars, cursorIdx } = getReplayRangeIndices();
+  if (cursorIdx <= 0 || bars.length === 0) {
+    showToast('Already at the earliest loaded bar.', 'info', 2000);
+    return;
+  }
+  const prevBar = bars[cursorIdx - 1];
+  await startReplayAt(prevBar.time, {
+    keepStart: replayState.startTime != null && prevBar.time >= replayState.startTime,
+    keepEnd: true,
+    silent: true,
+  });
+}
+
+function onReplayScrubInput(val) {
+  replayState._scrubbing = true;
+  const idx = Number(val);
+  const { bars, startIdx, endIdx } = getReplayRangeIndices();
+  const bar = bars[idx];
+  const label = document.getElementById('replay-progress-label');
+  if (bar && label) {
+    const rel = Math.max(1, idx - startIdx + 1);
+    const total = Math.max(1, endIdx - startIdx + 1);
+    label.textContent = `${formatReplayTime(bar.time)} · ${rel}/${total}`;
+  }
+}
+
+async function onReplayScrubChange(val) {
+  replayState._scrubbing = false;
+  const idx = Number(val);
+  const { bars } = getReplayRangeIndices();
+  const bar = bars[idx];
+  if (!bar) return;
+  if (replayState.playing) pauseReplay();
+  await startReplayAt(bar.time, { keepStart: true, keepEnd: true, silent: true });
+}
+
+function toggleReplayRangePopover(e) {
+  if (e) e.stopPropagation();
+  const pop = document.getElementById('replay-range-popover');
+  if (!pop) return;
+  const open = pop.style.display === 'none';
+  if (open) {
+    syncReplayRangeInputs();
+    pop.style.display = 'flex';
+    if (!replayState._popoverOutsideHandler) {
+      replayState._popoverOutsideHandler = (ev) => {
+        const p = document.getElementById('replay-range-popover');
+        const btn = document.getElementById('replay-range-btn');
+        if (p && !p.contains(ev.target) && ev.target !== btn) {
+          closeReplayRangePopover();
+        }
+      };
+      document.addEventListener('click', replayState._popoverOutsideHandler);
+    }
+  } else {
+    closeReplayRangePopover();
+  }
+}
+
+function closeReplayRangePopover() {
+  const pop = document.getElementById('replay-range-popover');
+  if (pop) pop.style.display = 'none';
+  if (replayState._popoverOutsideHandler) {
+    document.removeEventListener('click', replayState._popoverOutsideHandler);
+    replayState._popoverOutsideHandler = null;
+  }
+}
+
+function syncReplayRangeInputs() {
+  const fromEl = document.getElementById('replay-from-input');
+  const toEl = document.getElementById('replay-to-input');
+  const bars = getAllReplayBars();
+  const defaultFrom = replayState.startTime || replayState.cursorTime || (bars.length > 0 ? bars[Math.max(0, bars.length - 100)].time : null);
+  if (fromEl) fromEl.value = defaultFrom ? toDatetimeLocalValue(defaultFrom) : '';
+  if (toEl) toEl.value = replayState.endTime ? toDatetimeLocalValue(replayState.endTime) : '';
+}
+
+function applyReplayPreset(preset) {
+  const bars = getAllReplayBars();
+  if (bars.length === 0) return;
+  const lastTime = bars[bars.length - 1].time;
+  let fromMs = lastTime;
+  if (preset === '100bars') {
+    fromMs = bars[Math.max(0, bars.length - 100)].time;
+  } else if (preset === '24h') {
+    fromMs = lastTime - 24 * 60 * 60 * 1000;
+  } else if (preset === '7d') {
+    fromMs = lastTime - 7 * 24 * 60 * 60 * 1000;
+  }
+  const fromEl = document.getElementById('replay-from-input');
+  const toEl = document.getElementById('replay-to-input');
+  if (fromEl) fromEl.value = toDatetimeLocalValue(fromMs);
+  if (toEl) toEl.value = '';
+}
+
+async function applyReplayRangeFromInputs() {
+  const fromEl = document.getElementById('replay-from-input');
+  const toEl = document.getElementById('replay-to-input');
+  const fromVal = fromEl ? fromEl.value : '';
+  const toVal = toEl ? toEl.value : '';
+  if (!fromVal) {
+    showToast('Please select a Start (From) date and time.', 'warning');
+    return;
+  }
+  const fromMs = new Date(fromVal).getTime();
+  if (!Number.isFinite(fromMs)) {
+    showToast('Invalid Start date/time.', 'error');
+    return;
+  }
+  let toMs = null;
+  if (toVal) {
+    toMs = new Date(toVal).getTime();
+    if (!Number.isFinite(toMs) || toMs <= fromMs) {
+      showToast('End (To) must be after Start (From).', 'warning');
+      return;
+    }
+  }
+  closeReplayRangePopover();
+  // If replay was already cut, restore the full uncut chart so the new range is previewed cleanly
+  if (replayState.active && state.chart && state.chart.replay && state.chart.replay.state && state.chart.replay.state.active) {
+    replayState._suppressNextEnd = true;
+    state.chart.replay.stop();
+    replayState.active = false;
+    replayState.playing = false;
+  }
+  replayState.toolbarOpen = true;
+  replayState.pickMode = null;
+  replayState.pickingEndResume = null;
+  replayState.hoverBar = null;
+  replayState.startTime = fromMs;
+  replayState.endTime = toMs;
+
+  // Pan/zoom chart to show the chosen range if it's inside loaded bars
+  const bars = getAllReplayBars();
+  if (bars.length > 1 && state.chart && typeof state.chart.setVisibleRange === 'function') {
+    const oldest = bars[0].time;
+    const newest = bars[bars.length - 1].time;
+    if (fromMs >= oldest && fromMs <= newest) {
+      const rangeEnd = toMs != null ? Math.min(toMs, newest) : newest;
+      const span = Math.max(rangeEnd - fromMs, (bars[1].time - bars[0].time) * 20);
+      const pad = span * 0.15;
+      try {
+        state.chart.setVisibleRange({
+          from: Math.max(oldest, fromMs - pad),
+          to: Math.min(newest, rangeEnd + pad),
+        });
+      } catch (_) {}
+    }
+  }
+
+  renderReplayUI();
+  const endLabel = toMs != null ? ` → ${formatReplayTime(toMs)}` : '';
+  showToast(`Range set: ${formatReplayTime(fromMs)}${endLabel}. Press Play to start replay.`, 'success', 3000);
+}
+
+async function forwardDemoReplayStep(bar) {
+  if (!(demoState.activeAccountId && demoState.summary && demoState.summary.account.mode === 'replay' && demoState.summary.account.status === 'active')) {
+    return;
+  }
+  try {
+    const res = await apiCall(`/api/v1/demo/accounts/${demoState.activeAccountId}/replay/step`, {
+      method: 'POST',
+      body: JSON.stringify({
+        symbol: replayState.symbol,
+        low: bar.low,
+        high: bar.high,
+        close: bar.close,
+      }),
+    });
+    if (res.triggered_liquidations || res.triggered_stops || res.triggered_takes || res.filled_orders) {
+      showToast(
+        `Replay event: ${res.filled_orders} fill, ${res.triggered_takes} TP, ${res.triggered_stops} SL, ${res.triggered_liquidations} liq`,
+        res.triggered_liquidations ? 'error' : 'info',
+        3500
+      );
+      refreshDemoSummary(true);
+    } else {
+      renderDemoSubContent();
+    }
+  } catch (err) {
+    console.warn('Replay server step error:', err);
+  }
+}
+
+function renderReplayOverlay() {
+  const overlay = document.getElementById('replay-pick-overlay');
+  const wrapper = document.querySelector('#view-chart .chart-wrapper');
+  const pickLine = document.getElementById('replay-pick-line');
+  const pickPill = document.getElementById('replay-pick-pill');
+  const pickShade = document.getElementById('replay-pick-shade');
+  const anchorLine = document.getElementById('replay-anchor-line');
+  const anchorPill = document.getElementById('replay-anchor-pill');
+  const windowShade = document.getElementById('replay-window-shade');
+  const hint = document.getElementById('replay-pick-hint');
+
+  if (!overlay || !wrapper) return;
+
+  const isPreview = !replayState.pickMode && !replayState.active && replayState.toolbarOpen &&
+    (replayState.startTime != null || replayState.endTime != null);
+
+  if (!replayState.pickMode && !isPreview) {
+    overlay.style.display = 'none';
+    wrapper.classList.remove('replay-picking');
+    return;
+  }
+
+  overlay.style.display = 'block';
+  wrapper.classList.toggle('replay-picking', Boolean(replayState.pickMode));
+
+  const geom = getReplayPlotGeometry();
+  const isEnd = replayState.pickMode === 'end';
+
+  if (hint) {
+    hint.style.display = 'block';
+    hint.classList.toggle('is-end', isEnd);
+    if (isPreview) {
+      hint.textContent = replayState.startTime != null
+        ? (replayState.endTime != null
+          ? `Range preview · Press ▶ Play to cut & start replay`
+          : `Start pinned · Click 🏁 End to set end or ▶ Play to start`)
+        : `End pinned · Click ✂ Start to set start`;
+    } else {
+      hint.textContent = isEnd
+        ? 'Click a bar on the chart to set replay END · Esc to cancel'
+        : 'Click a bar on the chart to set replay START · Esc to cancel';
+    }
+  }
+
+  if (!geom) {
+    if (pickLine) pickLine.style.display = 'none';
+    if (pickShade) pickShade.style.display = 'none';
+    if (anchorLine) anchorLine.style.display = 'none';
+    if (windowShade) windowShade.style.display = 'none';
+    return;
+  }
+
+  const plotRight = geom.left + geom.width;
+
+  // Helper to position a vertical marker line cleanly within plot bounds
+  const drawMarkerLine = (lineEl, pillEl, x, label, { isEndStyle, isSolid, pillTop }) => {
+    if (!lineEl || x == null || x < geom.left || x > plotRight) {
+      if (lineEl) lineEl.style.display = 'none';
+      return;
+    }
+    lineEl.style.display = 'block';
+    lineEl.classList.toggle('is-end', Boolean(isEndStyle));
+    lineEl.classList.toggle('is-anchor', Boolean(isSolid));
+    lineEl.style.left = `${x}px`;
+    lineEl.style.top = `${geom.top}px`;
+    lineEl.style.height = `${geom.height}px`;
+    if (pillEl) {
+      pillEl.textContent = label;
+      pillEl.classList.toggle('flip-left', x > plotRight - 210);
+      pillEl.style.top = `${pillTop}px`;
+    }
+  };
+
+  // Mode 1: Staged range preview on the full uncut chart (before pressing Play)
+  if (isPreview) {
+    const startX = replayState.startTime != null ? timeToOverlayX(replayState.startTime, geom) : null;
+    const endX = replayState.endTime != null ? timeToOverlayX(replayState.endTime, geom) : null;
+
+    drawMarkerLine(
+      anchorLine,
+      anchorPill,
+      startX,
+      `START · ${formatReplayTime(replayState.startTime)}`,
+      { isEndStyle: false, isSolid: true, pillTop: 34 }
+    );
+    drawMarkerLine(
+      pickLine,
+      pickPill,
+      endX,
+      `END · ${formatReplayTime(replayState.endTime)}`,
+      { isEndStyle: true, isSolid: true, pillTop: 8 }
+    );
+
+    if (pickShade) {
+      if (endX != null && endX < plotRight) {
+        const sx = Math.max(geom.left, endX);
+        pickShade.style.display = 'block';
+        pickShade.style.left = `${sx}px`;
+        pickShade.style.top = `${geom.top}px`;
+        pickShade.style.width = `${Math.max(0, plotRight - sx)}px`;
+        pickShade.style.height = `${geom.height}px`;
+      } else {
+        pickShade.style.display = 'none';
+      }
+    }
+
+    if (windowShade && startX != null) {
+      const leftEdge = Math.max(geom.left, startX);
+      const rightEdge = endX != null ? Math.min(plotRight, endX) : plotRight;
+      if (rightEdge > leftEdge) {
+        windowShade.style.display = 'block';
+        windowShade.style.left = `${leftEdge}px`;
+        windowShade.style.top = `${geom.top}px`;
+        windowShade.style.width = `${rightEdge - leftEdge}px`;
+        windowShade.style.height = `${geom.height}px`;
+      } else {
+        windowShade.style.display = 'none';
+      }
+    } else if (windowShade) {
+      windowShade.style.display = 'none';
+    }
+    return;
+  }
+
+  // Mode 2: Interactive hover cut-line picker (picking START or END)
+  const anchorTime = isEnd
+    ? (replayState.pickingEndResume ? replayState.pickingEndResume.cursorTime : replayState.startTime)
+    : replayState.endTime;
+  const anchorX = anchorTime != null ? timeToOverlayX(anchorTime, geom) : null;
+
+  drawMarkerLine(
+    anchorLine,
+    anchorPill,
+    anchorX,
+    `${isEnd ? 'START' : 'END'} · ${formatReplayTime(anchorTime)}`,
+    { isEndStyle: !isEnd, isSolid: true, pillTop: 34 }
+  );
+
+  const hoverBar = replayState.hoverBar;
+  const hoverX = hoverBar ? timeToOverlayX(hoverBar.time, geom) : null;
+
+  if (hoverBar && hoverX != null && hoverX >= geom.left && hoverX <= plotRight) {
+    drawMarkerLine(
+      pickLine,
+      pickPill,
+      hoverX,
+      `${isEnd ? 'END' : 'START'} · ${formatReplayTime(hoverBar.time)} · $${formatReplayPrice(hoverBar.close)}`,
+      { isEndStyle: isEnd, isSolid: false, pillTop: 8 }
+    );
+
+    if (pickShade) {
+      pickShade.style.display = 'block';
+      pickShade.style.left = `${hoverX}px`;
+      pickShade.style.top = `${geom.top}px`;
+      pickShade.style.width = `${Math.max(0, plotRight - hoverX)}px`;
+      pickShade.style.height = `${geom.height}px`;
+    }
+
+    if (windowShade && anchorX != null) {
+      const leftEdge = Math.max(geom.left, Math.min(anchorX, hoverX));
+      const rightEdge = Math.min(plotRight, Math.max(anchorX, hoverX));
+      if (rightEdge > leftEdge && ((isEnd && hoverX > anchorX) || (!isEnd && hoverX < anchorX))) {
+        windowShade.style.display = 'block';
+        windowShade.style.left = `${leftEdge}px`;
+        windowShade.style.top = `${geom.top}px`;
+        windowShade.style.width = `${rightEdge - leftEdge}px`;
+        windowShade.style.height = `${geom.height}px`;
+      } else {
+        windowShade.style.display = 'none';
+      }
+    } else if (windowShade) {
+      windowShade.style.display = 'none';
+    }
+  } else {
+    if (pickLine) pickLine.style.display = 'none';
+    if (pickShade) pickShade.style.display = 'none';
+    if (windowShade) windowShade.style.display = 'none';
+  }
+}
+
+function renderReplayUI() {
+  const barEl = document.getElementById('replay-toolbar');
+  const toggleBtn = document.getElementById('replay-toggle-btn');
+  const modeBadge = document.getElementById('replay-mode-badge');
+  const jumpBtn = document.getElementById('replay-jump-btn');
+  const endBtn = document.getElementById('replay-end-pick-btn');
+  const clearEndBtn = document.getElementById('replay-clear-end-btn');
+  const backBtn = document.getElementById('replay-back-btn');
+  const playBtn = document.getElementById('replay-play-btn');
+  const stepBtn = document.getElementById('replay-step-btn');
+  const scrubberWrap = document.getElementById('replay-scrubber-wrap');
+  const scrubber = document.getElementById('replay-scrubber');
+  const speedSel = document.getElementById('replay-speed-select');
+
+  const showToolbar = replayState.toolbarOpen || replayState.active;
+  if (barEl) barEl.style.display = showToolbar ? 'flex' : 'none';
+  if (toggleBtn) toggleBtn.classList.toggle('active', showToolbar);
+
+  if (modeBadge) {
+    if (replayState.pickMode === 'start') {
+      modeBadge.textContent = '✂ PICK START';
+      modeBadge.className = 'badge badge-info';
+    } else if (replayState.pickMode === 'end') {
+      modeBadge.textContent = '🏁 PICK END';
+      modeBadge.className = 'badge badge-danger';
+    } else if (!replayState.active && replayState.startTime != null) {
+      modeBadge.textContent = 'READY';
+      modeBadge.className = 'badge badge-info';
+    } else {
+      modeBadge.textContent = '⏪ REPLAY';
+      modeBadge.className = 'badge badge-warning';
+    }
+  }
+
+  if (jumpBtn) {
+    jumpBtn.classList.toggle('active', replayState.pickMode === 'start');
+    jumpBtn.textContent = replayState.startTime != null
+      ? `✂ ${formatReplayTime(replayState.startTime)}`
+      : '✂ Start';
+  }
+  if (endBtn) {
+    endBtn.classList.toggle('active', replayState.pickMode === 'end');
+    endBtn.classList.toggle('has-end', replayState.endTime != null);
+    endBtn.textContent = replayState.endTime != null
+      ? `🏁 ${formatReplayTime(replayState.endTime)}`
+      : '🏁 End';
+  }
+  if (clearEndBtn) clearEndBtn.style.display = replayState.endTime != null ? 'inline-flex' : 'none';
+
+  const canStartOrControl = !replayState.pickMode && (replayState.active || replayState.startTime != null);
+  if (backBtn) backBtn.disabled = !(replayState.active && !replayState.pickMode);
+  if (playBtn) {
+    playBtn.disabled = !canStartOrControl;
+    playBtn.textContent = replayState.playing ? '⏸ Pause' : '▶ Play';
+  }
+  if (stepBtn) stepBtn.disabled = !canStartOrControl;
+  if (speedSel) speedSel.value = String(replayState.speedMs);
+
+  const { bars, startIdx, endIdx, cursorIdx } = getReplayRangeIndices();
+  if (scrubberWrap && scrubber) {
+    if (replayState.active && bars.length > 1) {
+      scrubberWrap.style.display = 'flex';
+      scrubber.min = String(startIdx);
+      scrubber.max = String(endIdx);
+      if (!replayState._scrubbing) {
+        scrubber.value = String(Math.max(startIdx, Math.min(endIdx, cursorIdx)));
+      }
+    } else {
+      scrubberWrap.style.display = 'none';
+    }
+  }
+
+  renderReplayProgress();
+  renderReplayOverlay();
 }
 
 function renderReplayProgress() {
   const el = document.getElementById('replay-progress-label');
-  if (el) el.textContent = `Bar ${replayState.cursor} / ${replayState.bars.length}`;
+  if (!el || replayState._scrubbing) return;
+  if (replayState.pickMode === 'start') {
+    el.textContent = 'Click chart bar to set Start';
+    return;
+  }
+  if (replayState.pickMode === 'end') {
+    el.textContent = 'Click chart bar to set End';
+    return;
+  }
+  if (!replayState.active) {
+    if (replayState.startTime != null) {
+      const { startIdx, endIdx } = getReplayRangeIndices();
+      const total = Math.max(1, endIdx - startIdx + 1);
+      el.textContent = replayState.endTime != null
+        ? `${total} bars ready`
+        : `${total} bars ready (to live)`;
+    } else {
+      el.textContent = 'Ready';
+    }
+    return;
+  }
+  const { startIdx, endIdx, cursorIdx } = getReplayRangeIndices();
+  const rel = Math.max(1, cursorIdx - startIdx + 1);
+  const total = Math.max(1, endIdx - startIdx + 1);
+  const tLabel = replayState.cursorTime ? formatReplayTime(replayState.cursorTime) : '--';
+  el.textContent = `${tLabel} · ${rel}/${total}`;
 }
