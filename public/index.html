@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Safar Trade | Real-time Market Data & Alerts</title>
   <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="favicon-192x192.png">
@@ -27,27 +27,27 @@
       </div>
 
       <!-- Navigation Tabs -->
-      <nav class="nav-tabs">
+      <nav class="nav-tabs" aria-label="Primary navigation">
         <button id="tab-btn-market" class="tab-btn active" onclick="switchTab('market')">
-          <span class="tab-icon">📊</span> Market Watch
+          <span class="tab-icon" aria-hidden="true">📊</span><span class="tab-label-full">Market Watch</span><span class="tab-label-short">Market</span>
         </button>
         <button id="tab-btn-chart" class="tab-btn" onclick="switchTab('chart')">
-          <span class="tab-icon">📈</span> In-Depth Chart
+          <span class="tab-icon" aria-hidden="true">📈</span><span class="tab-label-full">In-Depth Chart</span><span class="tab-label-short">Chart</span>
         </button>
         <button id="tab-btn-subscriptions" class="tab-btn" onclick="switchTab('subscriptions')">
-          <span class="tab-icon">💎</span> Plans & Subscriptions
+          <span class="tab-icon" aria-hidden="true">💎</span><span class="tab-label-full">Plans &amp; Subscriptions</span><span class="tab-label-short">Plans</span>
         </button>
         <button id="tab-btn-events" class="tab-btn" onclick="switchTab('events')">
-          <span class="tab-icon">📅</span> Economic Calendar
+          <span class="tab-icon" aria-hidden="true">📅</span><span class="tab-label-full">Economic Calendar</span><span class="tab-label-short">Events</span>
         </button>
         <button id="tab-btn-trending" class="tab-btn" onclick="switchTab('trending')">
-          <span class="tab-icon">🔥</span> Trending
+          <span class="tab-icon" aria-hidden="true">🔥</span><span class="tab-label-full">Trending</span><span class="tab-label-short">Trends</span>
         </button>
         <button id="tab-btn-notes" class="tab-btn" onclick="switchTab('notes')">
-          <span class="tab-icon">📝</span> Notes
+          <span class="tab-icon" aria-hidden="true">📝</span><span class="tab-label-full">Notes</span><span class="tab-label-short">Notes</span>
         </button>
         <button id="tab-btn-alerts" class="tab-btn" onclick="switchTab('alerts')">
-          <span class="tab-icon">🔔</span> Live Alerts
+          <span class="tab-icon" aria-hidden="true">🔔</span><span class="tab-label-full">Live Alerts</span><span class="tab-label-short">Alerts</span>
           <span id="alerts-badge" class="badge badge-alert" style="display:none;">0</span>
         </button>
       </nav>
@@ -147,14 +147,16 @@
               <button class="tf-btn" data-tf="1d" onclick="setTimeframe('1d')">1D</button>
             </div>
 
-            <button type="button" class="btn btn-sm btn-outline" onclick="openPriceAlertModal()">🔔 Alert</button>
-            <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span
-                id="indicators-count-badge" class="badge badge-neutral"
-                style="display:none; margin-left:4px;">0</span></button>
-            <button type="button" id="replay-toggle-btn" class="btn btn-sm btn-outline" onclick="toggleReplayMode()">⏪
-              Replay</button>
-            <button type="button" id="chart-fullscreen-btn" class="btn btn-sm btn-outline"
-              title="Full Screen Chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶ Full Screen</button>
+            <div class="chart-action-btns">
+              <button type="button" class="btn btn-sm btn-outline" onclick="openPriceAlertModal()">🔔 Alert</button>
+              <button type="button" class="btn btn-sm btn-outline" onclick="openIndicatorsModal()">📐 Indicators <span
+                  id="indicators-count-badge" class="badge badge-neutral"
+                  style="display:none; margin-left:4px;">0</span></button>
+              <button type="button" id="replay-toggle-btn" class="btn btn-sm btn-outline" onclick="toggleReplayMode()">⏪
+                Replay</button>
+              <button type="button" id="chart-fullscreen-btn" class="btn btn-sm btn-outline"
+                title="Full Screen Chart (Esc to exit)" onclick="toggleChartFullscreen()">⛶ Full Screen</button>
+            </div>
           </div>
         </div>
 
@@ -253,7 +255,11 @@
           <div id="side-pane-resizer" class="side-pane-resizer" title="Drag to resize side pane (double-click to reset)"
             role="separator" aria-orientation="vertical" aria-label="Resize side pane"></div>
 
+          <div id="side-pane-backdrop" class="side-pane-backdrop" onclick="toggleChartSidePane(null)"
+            aria-hidden="true"></div>
+
           <aside id="chart-side-pane" class="chart-side-pane open">
+            <div class="side-pane-sheet-handle" aria-hidden="true"></div>
             <!-- Side Pane: Watchlist -->
             <div id="side-pane-watchlist" class="side-pane-view active">
               <div class="side-pane-header">
@@ -429,31 +435,37 @@
             </div>
           </aside>
 
-          <!-- Vertical Icon Rail -->
+          <!-- Vertical Icon Rail (Horizontal Pill Bar on Mobile) -->
           <div class="chart-icon-rail" aria-label="Side panels">
             <button type="button" id="rail-btn-watchlist" class="rail-btn active" title="Watchlist"
               onclick="toggleChartSidePane('watchlist')">
               <span aria-hidden="true">☰</span>
+              <span class="rail-label">Watch</span>
             </button>
             <button type="button" id="rail-btn-demo" class="rail-btn" title="Demo Trading (Leveraged)"
               onclick="toggleChartSidePane('demo')">
               <span aria-hidden="true">🧪</span>
+              <span class="rail-label">Demo</span>
             </button>
             <button type="button" id="rail-btn-events" class="rail-btn" title="Economic Events"
               onclick="toggleChartSidePane('events')">
               <span aria-hidden="true">📅</span>
+              <span class="rail-label">Events</span>
             </button>
             <button type="button" id="rail-btn-notes" class="rail-btn" title="Ticker Notes"
               onclick="toggleChartSidePane('notes')">
               <span aria-hidden="true">📝</span>
+              <span class="rail-label">Notes</span>
             </button>
             <button type="button" id="rail-btn-glossary" class="rail-btn" title="Indicator &amp; Pattern Glossary"
               onclick="toggleChartSidePane('glossary')">
               <span aria-hidden="true">📚</span>
+              <span class="rail-label">Glossary</span>
             </button>
             <button type="button" id="rail-btn-ai" class="rail-btn rail-btn-ai" title="AI Copilot"
               onclick="toggleChartSidePane('ai')">
               <span aria-hidden="true">✨</span>
+              <span class="rail-label">AI</span>
             </button>
           </div>
         </div>

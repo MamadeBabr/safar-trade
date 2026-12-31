@@ -322,7 +322,12 @@ function switchTab(tabId) {
   // Update nav buttons
   document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
   const activeBtn = document.getElementById(`tab-btn-${tabId}`);
-  if (activeBtn) activeBtn.classList.add('active');
+  if (activeBtn) {
+    activeBtn.classList.add('active');
+    if (window.innerWidth <= 960 && typeof activeBtn.scrollIntoView === 'function') {
+      activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }
 
   // Update panels
   document.querySelectorAll('.view-panel').forEach(panel => panel.classList.remove('active'));
@@ -702,8 +707,13 @@ function toggleChartSidePane(pane) {
   }
   const resizerEl = document.getElementById('side-pane-resizer');
   if (resizerEl) {
-    resizerEl.classList.toggle('visible', target !== null);
+    resizerEl.classList.toggle('visible', target !== null && !isMobileChartLayout());
   }
+  const backdropEl = document.getElementById('side-pane-backdrop');
+  if (backdropEl) {
+    backdropEl.classList.toggle('open', target !== null && isMobileChartLayout());
+  }
+  document.body.classList.toggle('mobile-sheet-open', target !== null && isMobileChartLayout());
   if (wlView) wlView.classList.toggle('active', target === 'watchlist');
   if (demoView) demoView.classList.toggle('active', target === 'demo');
   if (glossaryView) glossaryView.classList.toggle('active', target === 'glossary');
@@ -2445,9 +2455,9 @@ function renderEconomicCalendar() {
           </div>
           <div class="cal-col-impact">${renderImpactBars(impactName)}</div>
           <div class="cal-col-title">${titleHtml}</div>
-          <div class="cal-col-num font-mono cal-actual">${escapeHtml(evt.actual || '')}</div>
-          <div class="cal-col-num font-mono text-muted">${escapeHtml(evt.forecast || '')}</div>
-          <div class="cal-col-num font-mono text-dim">${escapeHtml(evt.previous || '')}</div>
+          <div class="cal-col-num font-mono cal-actual" data-label="Actual">${escapeHtml(evt.actual || '')}</div>
+          <div class="cal-col-num font-mono text-muted" data-label="Forecast">${escapeHtml(evt.forecast || '')}</div>
+          <div class="cal-col-num font-mono text-dim" data-label="Prior">${escapeHtml(evt.previous || '')}</div>
         </div>
       `;
     }).join('');
@@ -4127,6 +4137,10 @@ const SIDE_PANE_WIDTH_KEY = 'safar_side_pane_width';
 const SIDE_PANE_MIN_WIDTH = 240;
 const SIDE_PANE_MAX_WIDTH = 720;
 
+function isMobileChartLayout() {
+  return window.innerWidth <= 960;
+}
+
 function resizeVelaChartSoon() {
   requestAnimationFrame(() => {
     if (state.chart && typeof state.chart.resize === 'function') {
@@ -4175,6 +4189,10 @@ function getSavedSidePaneWidth() {
 function applySavedSidePaneWidth() {
   const paneEl = document.getElementById('chart-side-pane');
   if (!paneEl || !paneEl.classList.contains('open')) return;
+  if (isMobileChartLayout()) {
+    paneEl.style.width = '';
+    return;
+  }
   const saved = getSavedSidePaneWidth();
   if (saved) {
     paneEl.style.width = `${saved}px`;
@@ -4183,15 +4201,40 @@ function applySavedSidePaneWidth() {
   }
 }
 
+function syncResponsiveChartPaneState() {
+  const paneEl = document.getElementById('chart-side-pane');
+  const resizerEl = document.getElementById('side-pane-resizer');
+  const backdropEl = document.getElementById('side-pane-backdrop');
+  const isMobile = isMobileChartLayout();
+  const isOpen = Boolean(paneEl && paneEl.classList.contains('open'));
+
+  if (paneEl) {
+    if (isMobile) {
+      paneEl.style.width = '';
+    } else if (isOpen) {
+      applySavedSidePaneWidth();
+    }
+  }
+  if (resizerEl) {
+    resizerEl.classList.toggle('visible', isOpen && !isMobile);
+  }
+  if (backdropEl) {
+    backdropEl.classList.toggle('open', isOpen && isMobile);
+  }
+  document.body.classList.toggle('mobile-sheet-open', isOpen && isMobile);
+}
+
 function initChartPaneResizerAndShortcuts() {
+  // On mobile viewports, start with the chart side pane collapsed so the chart gets full space
+  if (isMobileChartLayout() && state.chartSidePane !== null) {
+    toggleChartSidePane(null);
+  }
+
   const resizer = document.getElementById('side-pane-resizer');
   const paneEl = document.getElementById('chart-side-pane');
   if (resizer && paneEl) {
     // Sync initial visibility when side pane starts open
-    resizer.classList.toggle('visible', paneEl.classList.contains('open'));
-    if (paneEl.classList.contains('open')) {
-      applySavedSidePaneWidth();
-    }
+    syncResponsiveChartPaneState();
 
     let dragging = false;
     let startX = 0;
@@ -4250,20 +4293,29 @@ function initChartPaneResizerAndShortcuts() {
     });
   }
 
-  // Exit full screen with Escape (when not focused inside an open modal)
+  // Exit full screen or close mobile side-pane sheet with Escape (when not focused inside an open modal)
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    const view = document.getElementById('view-chart');
-    if (!view || !view.classList.contains('chart-fullscreen')) return;
     const anyModalOpen = Array.from(document.querySelectorAll('.modal-backdrop'))
       .some(m => m.style.display && m.style.display !== 'none');
-    if (!anyModalOpen) {
+    if (anyModalOpen) return;
+
+    if (isMobileChartLayout() && state.chartSidePane !== null) {
+      toggleChartSidePane(null);
+      return;
+    }
+
+    const view = document.getElementById('view-chart');
+    if (view && view.classList.contains('chart-fullscreen')) {
       toggleChartFullscreen(false);
     }
   });
 
-  // Also resize Vela chart whenever the window or browser fullscreen changes
-  window.addEventListener('resize', resizeVelaChartSoon);
+  // Also resize Vela chart and sync mobile/desktop pane state whenever the window or browser fullscreen changes
+  window.addEventListener('resize', () => {
+    syncResponsiveChartPaneState();
+    resizeVelaChartSoon();
+  });
   document.addEventListener('fullscreenchange', resizeVelaChartSoon);
 }
 
