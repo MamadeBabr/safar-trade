@@ -284,11 +284,20 @@ func (h *Hub) BroadcastAlert(level, title, message string, metadata map[string]a
 
 // SendToUser pushes a targeted message exclusively to all connections for a specific user.
 func (h *Hub) SendToUser(userID int64, event ServerEvent) {
+	h.SendToUserExcept(userID, nil, event)
+}
+
+// SendToUserExcept pushes a targeted message to all connections for a specific user
+// except the optional `except` client (useful to avoid echoing a save back to its sender).
+func (h *Hub) SendToUserExcept(userID int64, except *Client, event ServerEvent) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
 	if clients, ok := h.userClients[userID]; ok {
 		for client := range clients {
+			if except != nil && client == except {
+				continue
+			}
 			client.SendEvent(event)
 		}
 	}

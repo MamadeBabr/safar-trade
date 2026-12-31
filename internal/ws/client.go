@@ -250,6 +250,8 @@ func (c *Client) ReadPump() {
 					return
 				}
 				c.SendEvent(NewServerEvent("chart_state_saved", "chart_state:"+sym, saved, "chart state saved"))
+				// Fan out the updated state to all other active tabs/devices for this user
+				c.hub.SendToUserExcept(c.userID, c, NewServerEvent("chart_state", "chart_state:"+sym, saved, "chart state updated"))
 			}(symbol, tf, drawings, layout)
 
 		case "ai_chat":

@@ -16,14 +16,24 @@ import (
 
 const globalLayoutSymbol = "__layout__"
 
+// ChartStateNotifier broadcasts updated chart state to a user's active WebSocket connections.
+type ChartStateNotifier func(userID int64, state model.ChartStateResponse)
+
 // ChartStateHandler serves per-user persisted chart drawings and layout settings.
 type ChartStateHandler struct {
-	repo repository.ChartStateRepository
+	repo     repository.ChartStateRepository
+	notifier ChartStateNotifier
 }
 
 // NewChartStateHandler constructs a new ChartStateHandler.
 func NewChartStateHandler(repo repository.ChartStateRepository) *ChartStateHandler {
 	return &ChartStateHandler{repo: repo}
+}
+
+// SetStateNotifier registers a callback invoked after a successful REST PUT so
+// all other connected devices/tabs for the user receive the update in real time.
+func (h *ChartStateHandler) SetStateNotifier(fn ChartStateNotifier) {
+	h.notifier = fn
 }
 
 func normalizeChartSymbol(raw string) string {
@@ -169,14 +179,19 @@ func (h *ChartStateHandler) RegisterRoutes(api huma.API, authMW huma.Middlewares
 			return nil, huma.Error500InternalServerError("failed to save chart state: " + err.Error())
 		}
 
+		resp := model.ChartStateResponse{
+			Symbol:    saved.Symbol,
+			Timeframe: saved.Timeframe,
+			Drawings:  saved.Drawings,
+			Layout:    saved.Layout,
+			UpdatedAt: &saved.UpdatedAt,
+		}
+		if h.notifier != nil {
+			h.notifier(userID, resp)
+		}
+
 		return &struct{ Body model.ChartStateResponse }{
-			Body: model.ChartStateResponse{
-				Symbol:    saved.Symbol,
-				Timeframe: saved.Timeframe,
-				Drawings:  saved.Drawings,
-				Layout:    saved.Layout,
-				UpdatedAt: &saved.UpdatedAt,
-			},
+			Body: resp,
 		}, nil
 	})
 }

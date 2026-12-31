@@ -2,6 +2,7 @@ package ws_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -215,5 +216,110 @@ func TestHub_DisconnectUser(t *testing.T) {
 	}
 	if alertEv.Type != "alert" {
 		t.Fatalf("expected alert event for user 99, got %+v", alertEv)
+	}
+}
+
+func TestHub_SaveChartStateFanOut(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	hub := ws.NewHub(logger)
+
+	hub.SetChartStateHandlers(
+		nil,
+		func(ctx context.Context, userID int64, symbol, timeframe string, drawings, layout json.RawMessage) (any, error) {
+			return map[string]any{
+				"symbol":    symbol,
+				"timeframe": timeframe,
+				"drawings":  json.RawMessage(drawings),
+				"layout":    json.RawMessage(layout),
+			}, nil
+		},
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go hub.Run(ctx)
+
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool { return true },
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid, err := strconv.ParseInt(r.URL.Query().Get("user_id"), 10, 64)
+		if err != nil {
+			http.Error(w, "bad user_id", http.StatusBadRequest)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		client := ws.NewClient(hub, conn, uid, logger)
+		hub.Register(client)
+		go client.WritePump()
+		go client.ReadPump()
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	dial := func(uid string) *websocket.Conn {
+		c, _, err := websocket.DefaultDialer.Dial(wsURL+"?user_id="+uid, nil)
+		if err != nil {
+			t.Fatalf("dial %s: %v", uid, err)
+		}
+		return c
+	}
+
+	conn42a := dial("42")
+	defer conn42a.Close()
+	conn42b := dial("42")
+	defer conn42b.Close()
+	conn99 := dial("99")
+	defer conn99.Close()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		return hub.UserClientCount(42) == 2 && hub.UserClientCount(99) == 1
+	}, "all 3 clients registered")
+
+	cmd := ws.ClientCommand{
+		Action:    "save_chart_state",
+		Symbol:    "btcusdt",
+		Timeframe: "1h",
+		Drawings:  json.RawMessage(`{"version":1,"drawings":[{"id":"d1"}]}`),
+		Layout:    json.RawMessage(`{}`),
+	}
+	if err := conn42a.WriteJSON(cmd); err != nil {
+		t.Fatalf("write save_chart_state: %v", err)
+	}
+
+	// Sender gets chart_state_saved, not an echoed chart_state.
+	_ = conn42a.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var savedEv ws.ServerEvent
+	if err := conn42a.ReadJSON(&savedEv); err != nil {
+		t.Fatalf("conn42a read saved ack: %v", err)
+	}
+	if savedEv.Type != "chart_state_saved" || savedEv.Topic != "chart_state:BTCUSDT" {
+		t.Fatalf("unexpected sender event: %+v", savedEv)
+	}
+	_ = conn42a.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	var echoEv ws.ServerEvent
+	if err := conn42a.ReadJSON(&echoEv); err == nil {
+		t.Fatalf("conn42a should not receive echoed chart_state, got: %+v", echoEv)
+	}
+
+	// Other session of the same user receives chart_state update.
+	_ = conn42b.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var syncEv ws.ServerEvent
+	if err := conn42b.ReadJSON(&syncEv); err != nil {
+		t.Fatalf("conn42b read sync event: %v", err)
+	}
+	if syncEv.Type != "chart_state" || syncEv.Topic != "chart_state:BTCUSDT" || syncEv.Message != "chart state updated" {
+		t.Fatalf("unexpected sync event for conn42b: %+v", syncEv)
+	}
+
+	// Different user must not receive the update.
+	_ = conn99.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	var leakEv ws.ServerEvent
+	if err := conn99.ReadJSON(&leakEv); err == nil {
+		t.Fatalf("conn99 should not receive user 42 chart_state, got: %+v", leakEv)
 	}
 }

@@ -388,6 +388,9 @@ func main() {
 	subHandler.SetOnCancel(func(userID int64) {
 		wsHub.DisconnectUser(userID, "subscription canceled")
 	})
+	chartStateHandler.SetStateNotifier(func(userID int64, st model.ChartStateResponse) {
+		wsHub.SendToUser(userID, ws.NewServerEvent("chart_state", "chart_state:"+st.Symbol, st, "chart state updated"))
+	})
 
 	// 6. Setup Router & Documentation (Standard Library Go 1.22+ ServeMux + Huma OpenAPI 3.1)
 	mux := http.NewServeMux()

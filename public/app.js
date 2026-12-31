@@ -1476,16 +1476,33 @@ function toggleChartIndicatorVisibility(id) {
   }
 }
 
-function restoreSavedIndicators(types) {
+function restoreSavedIndicators(types, options = {}) {
   if (!state.chart || typeof state.chart.addNativeIndicator !== 'function') return;
-  if (!Array.isArray(types) || types.length === 0) return;
+  if (!Array.isArray(types)) return;
+  const syncRemovals = Boolean(options.syncRemovals);
+  if (!syncRemovals && types.length === 0) return;
+
+  const desired = new Set(types.filter(type => typeof type === 'string' && type));
+
+  if (syncRemovals && typeof state.chart.indicators === 'function') {
+    const handles = state.chart.indicators();
+    for (const handle of handles) {
+      const t = handle.nativeType || handle.type;
+      if (t && !desired.has(t) && typeof handle.remove === 'function') {
+        try {
+          handle.remove();
+        } catch (err) {
+          console.warn('Could not remove indicator during sync:', t, err);
+        }
+      }
+    }
+  }
 
   const existing = typeof state.chart.presentNativeIndicators === 'function'
     ? new Set(state.chart.presentNativeIndicators())
     : new Set();
 
-  for (const type of types) {
-    if (typeof type !== 'string' || !type) continue;
+  for (const type of desired) {
     if (type === 'volume' && existing.has('volume')) continue;
     if (!existing.has(type)) {
       try {
@@ -1497,6 +1514,12 @@ function restoreSavedIndicators(types) {
     }
   }
   updateIndicatorsCountBadge();
+  if (syncRemovals && typeof renderIndicatorsModal === 'function') {
+    const modal = document.getElementById('indicators-modal');
+    if (modal && modal.classList.contains('active')) {
+      renderIndicatorsModal();
+    }
+  }
 }
 
 // =============================================================================
@@ -1639,9 +1662,18 @@ async function saveChartLayoutNow() {
   }
 }
 
-function applyChartLayoutPayload(res) {
+function applyChartLayoutPayload(res, options = {}) {
   const layout = res && res.layout ? res.layout : null;
   if (!layout || typeof layout !== 'object') return;
+  const isRemoteUpdate = Boolean(options.isRemoteUpdate);
+
+  if (isRemoteUpdate && state.saveLayoutTimer) {
+    clearTimeout(state.saveLayoutTimer);
+    state.saveLayoutTimer = null;
+  }
+
+  const prevSymbol = state.selectedSymbol;
+  const prevTimeframe = state.selectedTimeframe;
 
   if (layout.selectedSymbol && typeof layout.selectedSymbol === 'string') {
     state.selectedSymbol = layout.selectedSymbol.toUpperCase();
@@ -1668,19 +1700,41 @@ function applyChartLayoutPayload(res) {
     }
   }
 
-  if (Array.isArray(layout.indicators) && layout.indicators.length > 0) {
+  if (Array.isArray(layout.indicators) && (isRemoteUpdate || layout.indicators.length > 0)) {
     if (state.chart) {
-      restoreSavedIndicators(layout.indicators);
+      state.isRestoringChartState = true;
+      try {
+        restoreSavedIndicators(layout.indicators, { syncRemovals: isRemoteUpdate });
+      } finally {
+        state.isRestoringChartState = false;
+      }
     } else {
       state.pendingIndicatorsToRestore = layout.indicators;
     }
   }
+
+  if (isRemoteUpdate && (state.selectedSymbol !== prevSymbol || state.selectedTimeframe !== prevTimeframe)) {
+    if (state.selectedSymbol !== prevSymbol) {
+      state.loadedDrawingsSymbol = null;
+      if (typeof renderSideWatchlist === 'function') renderSideWatchlist();
+      if (typeof renderSideNotes === 'function') renderSideNotes();
+    }
+    if (state.activeTab === 'chart' && state.chart) {
+      loadCandleHistory();
+    }
+  }
 }
 
-function applyChartDrawingsPayload(res) {
+function applyChartDrawingsPayload(res, options = {}) {
   if (!state.chart || !state.chart.drawings || !res || !res.symbol) return;
   const targetSymbol = String(res.symbol).toUpperCase();
   if (targetSymbol !== state.selectedSymbol) return;
+  const isRemoteUpdate = Boolean(options.isRemoteUpdate);
+
+  if (isRemoteUpdate && state.saveDrawingsTimer) {
+    clearTimeout(state.saveDrawingsTimer);
+    state.saveDrawingsTimer = null;
+  }
 
   const doc = res.drawings && Array.isArray(res.drawings.drawings)
     ? res.drawings
@@ -3217,10 +3271,11 @@ function handleWSMessage(msg) {
     if (typeof handleDemoWSUpdate === 'function') handleDemoWSUpdate(msg.data);
   } else if (msg.type === 'chart_state') {
     const payload = msg.data;
+    const isRemoteUpdate = msg.message === 'chart state updated';
     if (payload && payload.symbol === CHART_LAYOUT_KEY) {
-      applyChartLayoutPayload(payload);
+      applyChartLayoutPayload(payload, { isRemoteUpdate });
     } else if (payload && payload.symbol) {
-      applyChartDrawingsPayload(payload);
+      applyChartDrawingsPayload(payload, { isRemoteUpdate });
     }
   } else if (msg.type === 'chart_state_saved') {
     console.log('Chart state saved via WS:', msg.data?.symbol);
