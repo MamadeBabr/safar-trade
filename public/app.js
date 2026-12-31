@@ -701,9 +701,11 @@ function toggleChartSidePane(pane) {
     paneEl.classList.toggle('open', target !== null);
     paneEl.classList.toggle('wide-ai', target === 'ai' || target === 'demo' || target === 'glossary');
     if (target !== null) {
+      resetMobileSheetStyles(paneEl);
       applySavedSidePaneWidth();
     } else {
       paneEl.style.width = '';
+      resetMobileSheetStyles(paneEl);
     }
   }
   const resizerEl = document.getElementById('side-pane-resizer');
@@ -4278,6 +4280,168 @@ function applySavedSidePaneWidth() {
   }
 }
 
+let mobileSheetCloseTimer = null;
+
+function resetMobileSheetStyles(paneEl) {
+  if (mobileSheetCloseTimer) {
+    clearTimeout(mobileSheetCloseTimer);
+    mobileSheetCloseTimer = null;
+  }
+  const el = paneEl || document.getElementById('chart-side-pane');
+  const backdropEl = document.getElementById('side-pane-backdrop');
+  if (el) {
+    el.style.height = '';
+    el.style.transform = '';
+    el.classList.remove('is-dragging', 'sheet-fullscreen');
+  }
+  if (backdropEl) {
+    backdropEl.style.opacity = '';
+  }
+}
+
+function getMobileViewportHeight() {
+  return (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+}
+
+function initMobileSheetDrag() {
+  const paneEl = document.getElementById('chart-side-pane');
+  if (!paneEl || paneEl._safarSheetDragBound) return;
+  paneEl._safarSheetDragBound = true;
+
+  const backdropEl = document.getElementById('side-pane-backdrop');
+  const handleEl = paneEl.querySelector('.side-pane-sheet-handle');
+  let drag = null;
+
+  const startDrag = (e) => {
+    if (!isMobileChartLayout() || !paneEl.classList.contains('open')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    // Do not hijack taps on buttons/inputs/links inside the header bar
+    const target = e.target;
+    if (target && target.closest('button, input, select, textarea, a, label')) return;
+
+    if (mobileSheetCloseTimer) {
+      clearTimeout(mobileSheetCloseTimer);
+      mobileSheetCloseTimer = null;
+    }
+
+    const startHeight = paneEl.getBoundingClientRect().height;
+    drag = {
+      pointerId: e.pointerId,
+      targetEl: e.currentTarget,
+      startY: e.clientY,
+      startHeight,
+      lastY: e.clientY,
+      lastT: performance.now(),
+      vy: 0, // px/ms (positive = dragging down, negative = dragging up)
+      currentHeight: startHeight,
+    };
+
+    paneEl.classList.add('is-dragging');
+    try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  };
+
+  const onMove = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - drag.lastT);
+    const instVy = (e.clientY - drag.lastY) / dt;
+    drag.vy = drag.vy * 0.4 + instVy * 0.6;
+    drag.lastY = e.clientY;
+    drag.lastT = now;
+
+    const vh = getMobileViewportHeight();
+    const deltaY = drag.startY - e.clientY; // up = positive
+    const rawHeight = drag.startHeight + deltaY;
+    const minVisibleH = 140;
+
+    drag.currentHeight = rawHeight;
+
+    if (rawHeight >= minVisibleH) {
+      const clampedH = Math.min(vh, rawHeight);
+      paneEl.style.height = `${Math.round(clampedH)}px`;
+      paneEl.style.transform = '';
+      paneEl.classList.toggle('sheet-fullscreen', clampedH >= vh - 32);
+      if (backdropEl) {
+        const progress = Math.min(1, Math.max(0.25, clampedH / (vh * 0.75)));
+        backdropEl.style.opacity = String(progress);
+      }
+    } else {
+      const offsetY = Math.max(0, minVisibleH - rawHeight);
+      paneEl.style.height = `${minVisibleH}px`;
+      paneEl.style.transform = `translateY(${Math.round(offsetY)}px)`;
+      paneEl.classList.remove('sheet-fullscreen');
+      if (backdropEl) {
+        const progress = Math.max(0, 0.25 * (1 - offsetY / 180));
+        backdropEl.style.opacity = String(progress);
+      }
+    }
+
+    e.preventDefault();
+  };
+
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const { vy, currentHeight, targetEl, pointerId } = drag;
+    drag = null;
+
+    try { targetEl.releasePointerCapture?.(pointerId); } catch (_) {}
+    paneEl.classList.remove('is-dragging');
+    if (backdropEl) backdropEl.style.opacity = '';
+
+    const vh = getMobileViewportHeight();
+    const shouldClose = vy > 0.55 || currentHeight < vh * 0.34;
+    const shouldFullscreen = !shouldClose && (vy < -0.55 || currentHeight >= vh * 0.82);
+
+    if (shouldClose) {
+      paneEl.style.transform = 'translateY(100%)';
+      paneEl.classList.remove('sheet-fullscreen');
+      if (backdropEl) backdropEl.style.opacity = '0';
+      mobileSheetCloseTimer = setTimeout(() => {
+        mobileSheetCloseTimer = null;
+        toggleChartSidePane(null);
+      }, 190);
+    } else if (shouldFullscreen) {
+      paneEl.style.height = `${Math.round(vh)}px`;
+      paneEl.style.transform = '';
+      paneEl.classList.add('sheet-fullscreen');
+    } else {
+      const clampedH = Math.max(Math.round(vh * 0.34), Math.min(Math.round(vh), Math.round(currentHeight)));
+      paneEl.style.height = `${clampedH}px`;
+      paneEl.style.transform = '';
+      paneEl.classList.toggle('sheet-fullscreen', clampedH >= vh - 32);
+    }
+  };
+
+  // Attach to the notch handle and all side-pane headers inside the sheet
+  const dragTargets = [];
+  if (handleEl) dragTargets.push(handleEl);
+  paneEl.querySelectorAll('.side-pane-header').forEach(h => dragTargets.push(h));
+
+  dragTargets.forEach(el => {
+    el.addEventListener('pointerdown', startDrag);
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+  });
+
+  // Double-tap / double-click the notch to toggle between default (75dvh) and full screen
+  if (handleEl) {
+    handleEl.addEventListener('dblclick', () => {
+      if (!isMobileChartLayout() || !paneEl.classList.contains('open')) return;
+      const vh = getMobileViewportHeight();
+      if (paneEl.classList.contains('sheet-fullscreen')) {
+        resetMobileSheetStyles(paneEl);
+      } else {
+        paneEl.style.height = `${Math.round(vh)}px`;
+        paneEl.style.transform = '';
+        paneEl.classList.add('sheet-fullscreen');
+      }
+    });
+  }
+}
+
 function syncResponsiveChartPaneState() {
   const paneEl = document.getElementById('chart-side-pane');
   const resizerEl = document.getElementById('side-pane-resizer');
@@ -4288,8 +4452,11 @@ function syncResponsiveChartPaneState() {
   if (paneEl) {
     if (isMobile) {
       paneEl.style.width = '';
-    } else if (isOpen) {
-      applySavedSidePaneWidth();
+    } else {
+      resetMobileSheetStyles(paneEl);
+      if (isOpen) {
+        applySavedSidePaneWidth();
+      }
     }
   }
   if (resizerEl) {
@@ -4306,6 +4473,8 @@ function initChartPaneResizerAndShortcuts() {
   if (isMobileChartLayout() && state.chartSidePane !== null) {
     toggleChartSidePane(null);
   }
+
+  initMobileSheetDrag();
 
   const resizer = document.getElementById('side-pane-resizer');
   const paneEl = document.getElementById('chart-side-pane');

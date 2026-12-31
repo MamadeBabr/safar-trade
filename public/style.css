@@ -4628,6 +4628,7 @@ button,
     background: rgba(2, 6, 23, 0.62);
     backdrop-filter: blur(2px);
     z-index: 950;
+    transition: opacity 0.2s ease;
   }
 
   .side-pane-backdrop.open {
@@ -4647,31 +4648,86 @@ button,
     height: 75vh;
     height: 75dvh;
     min-height: 0;
-    max-height: calc(100dvh - 52px);
+    max-height: 100vh;
+    max-height: 100dvh;
     border-radius: 16px 16px 0 0;
     border-left: none;
     border-right: none;
     border-bottom: none;
     box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.55);
     padding-bottom: env(safe-area-inset-bottom);
+    transition: height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.22s ease,
+                border-radius 0.2s ease,
+                padding-top 0.2s ease;
+    will-change: height, transform;
   }
 
   .chart-side-pane.open {
     animation: sheetSlideUp 0.22s ease-out;
   }
 
+  .chart-side-pane.open.is-dragging {
+    transition: none !important;
+    animation: none !important;
+    user-select: none;
+  }
+
+  .chart-side-pane.open.sheet-fullscreen {
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top);
+  }
+
   .side-pane-sheet-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 24px;
+    flex-shrink: 0;
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .side-pane-sheet-handle::before {
+    content: '';
     display: block;
-    width: 38px;
+    width: 40px;
     height: 4px;
     border-radius: 999px;
-    background: rgba(148, 163, 184, 0.38);
-    margin: 0.45rem auto 0.1rem;
-    flex-shrink: 0;
+    background: rgba(148, 163, 184, 0.45);
+    transition: background 0.15s ease, width 0.15s ease;
+  }
+
+  .side-pane-sheet-handle:active {
+    cursor: grabbing;
+  }
+
+  .chart-side-pane.is-dragging .side-pane-sheet-handle::before,
+  .side-pane-sheet-handle:active::before {
+    background: rgba(6, 182, 212, 0.85);
+    width: 50px;
   }
 
   .side-pane-header {
-    padding: 0.5rem 0.9rem 0.6rem;
+    padding: 0.2rem 0.9rem 0.55rem;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+  }
+
+  .side-pane-header button,
+  .side-pane-header input,
+  .side-pane-header select,
+  .side-pane-header a {
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .side-pane-header:active {
+    cursor: grabbing;
   }
 
   .side-icon-btn {
@@ -4741,7 +4797,7 @@ button,
   }
 
   #view-chart.chart-fullscreen .chart-side-pane.open {
-    height: 78dvh !important;
+    height: 78dvh;
   }
 
   body.chart-is-fullscreen .nav-tabs {
