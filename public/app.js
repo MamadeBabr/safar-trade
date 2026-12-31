@@ -1118,6 +1118,9 @@ function initChartIfNeeded() {
     state.velaProviderRegistered = true;
   }
 
+  // Apply compact price axis & responsive layout mode (hides left drawing toolbar on mobile)
+  applyChartResponsiveLayout(state.chart);
+
   // Persist user drawings & layout changes to backend (cross-device sync)
   bindChartPersistenceListeners(state.chart);
 
@@ -1126,6 +1129,7 @@ function initChartIfNeeded() {
 
   // Responsive chart resize listener
   window.addEventListener('resize', () => {
+    applyChartResponsiveLayout(state.chart);
     if (state.chart && typeof state.chart.resize === 'function') {
       state.chart.resize();
     }
@@ -4142,6 +4146,78 @@ function isMobileChartLayout() {
   return window.innerWidth <= 960;
 }
 
+function applyChartResponsiveLayout(chartInstance) {
+  const chart = chartInstance || state.chart;
+  if (!chart) return;
+
+  const isMobile = isMobileChartLayout();
+  const baseAxisW = isMobile ? 48 : 54; // Slimmer right price bar (Vela default is 64px)
+  const axisFontSize = isMobile ? 9 : 10; // Crisp compact tick labels (Vela default is 11px)
+
+  try {
+    const orch = chart.orchestrator;
+    if (orch && typeof orch.setLayoutMode === 'function') {
+      // Mobile mode hides Vela's 44px left drawing toolbar & folds indicator legend
+      orch.setLayoutMode(isMobile ? 'mobile' : 'desktop');
+    }
+
+    const renderer = orch && orch.renderer;
+    if (renderer) {
+      let fontChanged = false;
+      if (renderer.scene && renderer.scene.style && renderer.scene.style.fontSize !== axisFontSize) {
+        renderer.scene.style.fontSize = axisFontSize;
+        fontChanged = true;
+      }
+
+      if (!renderer._safarBaseAxisPatched && typeof renderer.refreshAxisWidth === 'function') {
+        renderer._safarBaseAxisPatched = true;
+        renderer._safarBaseAxisW = baseAxisW;
+        renderer.refreshAxisWidth = function () {
+          const ownCols = typeof this.maxOwnScaleColumns === 'function' ? this.maxOwnScaleColumns() : 0;
+          const targetW = this._safarBaseAxisW + 56 * ownCols;
+          if (targetW === this.rightAxisW) return false;
+          this.rightAxisW = targetW;
+          if (typeof this.publishGutters === 'function') this.publishGutters();
+          if (this.coords && this.coords.width > 0 && typeof this.syncSize === 'function') this.syncSize();
+          return true;
+        };
+      } else {
+        renderer._safarBaseAxisW = baseAxisW;
+      }
+
+      const widthChanged = typeof renderer.refreshAxisWidth === 'function' ? renderer.refreshAxisWidth() : false;
+
+      // Keep hover A/L/% buttons aligned inside the narrower price axis column
+      if (renderer.axisScaleButtons && !renderer.axisScaleButtons._safarPatched && typeof renderer.axisScaleButtons.reposition === 'function') {
+        const origReposition = renderer.axisScaleButtons.reposition;
+        renderer.axisScaleButtons._safarPatched = true;
+        renderer.axisScaleButtons.reposition = function () {
+          origReposition.call(this);
+          if (this.cluster) {
+            const curW = renderer._safarBaseAxisW || baseAxisW;
+            this.cluster.style.right = `${Math.max(0, (renderer.rightAxisW || curW) - curW)}px`;
+            this.cluster.style.width = `${Math.max(36, curW - 1)}px`;
+          }
+        };
+      }
+
+      if (widthChanged || fontChanged) {
+        if (typeof renderer.publishPricePaneBounds === 'function') {
+          renderer.publishPricePaneBounds();
+        }
+        if (renderer.scheduler && typeof renderer.scheduler.invalidate === 'function') {
+          renderer.scheduler.invalidate(4);
+        }
+        if (typeof renderer.syncSize === 'function' && renderer.coords && renderer.coords.width > 0) {
+          renderer.syncSize();
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Could not apply compact chart layout:', err);
+  }
+}
+
 function resizeVelaChartSoon() {
   requestAnimationFrame(() => {
     if (state.chart && typeof state.chart.resize === 'function') {
@@ -4315,6 +4391,7 @@ function initChartPaneResizerAndShortcuts() {
   // Also resize Vela chart and sync mobile/desktop pane state whenever the window or browser fullscreen changes
   window.addEventListener('resize', () => {
     syncResponsiveChartPaneState();
+    applyChartResponsiveLayout(state.chart);
     resizeVelaChartSoon();
   });
   document.addEventListener('fullscreenchange', resizeVelaChartSoon);
