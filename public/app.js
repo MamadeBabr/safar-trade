@@ -295,8 +295,9 @@ function renderUserNav() {
     `;
   } else {
     container.innerHTML = `
-      <button class="btn btn-sm btn-primary" onclick="openAuthModal('login')">
-        Sign In / Register
+      <button type="button" class="btn btn-sm btn-primary auth-trigger-btn" onclick="openAuthModal('login')">
+        <span class="auth-label-full">Sign In / Register</span>
+        <span class="auth-label-short">Sign In</span>
       </button>
     `;
   }

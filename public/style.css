@@ -4327,9 +4327,15 @@ button,
 
 .tab-label-short,
 .rail-label,
+.auth-label-short,
 .side-pane-backdrop,
 .side-pane-sheet-handle {
   display: none;
+}
+
+.auth-trigger-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chart-action-btns {
@@ -4738,6 +4744,11 @@ button,
     align-items: center;
     padding: max(0.5rem, env(safe-area-inset-top)) 0.8rem 0.5rem;
     gap: 0.5rem;
+    z-index: 80;
+    /* Disable backdrop-filter here so it does not trap the fixed bottom .nav-tabs inside the header */
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(17, 22, 34, 0.98);
   }
 
   .logo-img {
@@ -4792,7 +4803,7 @@ button,
     left: 0;
     right: 0;
     bottom: 0;
-    z-index: 120;
+    z-index: 80;
     width: 100%;
     background: rgba(17, 22, 34, 0.97);
     backdrop-filter: blur(14px);
@@ -5047,6 +5058,19 @@ button,
 @media (max-width: 600px) {
   #ws-status-text {
     display: none;
+  }
+
+  .auth-label-full {
+    display: none;
+  }
+
+  .auth-label-short {
+    display: inline;
+  }
+
+  .auth-trigger-btn {
+    padding: 0.36rem 0.72rem;
+    font-size: 0.78rem;
   }
 
   .status-indicator {
